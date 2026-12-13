@@ -33,6 +33,24 @@ else
 fi
 
 if [ "$HOST_ONLY" -eq 0 ]; then
+  # Locate the NDK and (re)generate the machine-specific cargo config from
+  # config.toml.example (no machine-specific paths are stored in the repo).
+  NDK="${ANDROID_NDK_HOME:-}"
+  if [ -z "$NDK" ] && [ -n "${ANDROID_HOME:-}" ]; then
+    NDK="$(ls -1d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -1)"
+  fi
+  if [ -z "$NDK" ]; then
+    NDK="$(ls -1d "$HOME"/Android/Sdk/ndk/* /opt/android-ndk* 2>/dev/null | sort -V | tail -1)"
+  fi
+  if [ -z "$NDK" ]; then
+    echo "error: Android NDK not found. Set ANDROID_NDK_HOME (or ANDROID_HOME)." >&2
+    exit 1
+  fi
+  HOSTDIR="$(uname -s | tr '[:upper:]' '[:lower:]')-x86_64"
+  sed -e "s|__NDK__|$NDK|g" -e "s|__HOST__|$HOSTDIR|g" -e "s|__EXE__||g" \
+    "$ROOT/core/.cargo/config.toml.example" > "$ROOT/core/.cargo/config.toml"
+  echo "==> cargo config generated (NDK: $NDK)"
+
   for target in aarch64-linux-android armv7-linux-androideabi x86_64-linux-android; do
     echo
     echo "==> ANDROID $target"

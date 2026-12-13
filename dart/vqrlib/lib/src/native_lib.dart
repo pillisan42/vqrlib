@@ -49,7 +49,7 @@ class VqrLib {
   ///    the entry-point script, `<script dir>/../core/target/release`,
   ///    `<script dir>/../../core/target/release`, the current directory,
   ///    `<cwd>/core/target/release`, `<cwd>/../core/target/release`, and
-  ///    `C:/P/200.DEV/vqrlib/core/target/release` (the development tree).
+  ///    `<cwd>/../../core/target/release`.
   /// 5. The bare platform file name, letting the OS search `PATH`.
   ///
   /// Pass [setDefault] `true` (the default) to make the result
@@ -279,9 +279,6 @@ List<String> _candidateDirs() {
   add(_join(cwd, 'core/target/release'));
   add(_join(cwd, '../core/target/release'));
   add(_join(cwd, '../../core/target/release'));
-
-  // The development tree this binding was written against.
-  add(r'C:/P/200.DEV/vqrlib/core/target/release');
 
   return dirs;
 }

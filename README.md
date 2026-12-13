@@ -48,11 +48,24 @@ scripts/                  build-rust.ps1 · build-rust.sh
 ./scripts/build-rust.ps1 -HostOnly    # host only
 ```
 
+On Linux (including WSL):
+
+```bash
+./scripts/build-rust.sh               # host + all Android ABIs
+./scripts/build-rust.sh --host-only   # host only
+```
+
+Android builds locate the NDK automatically (`ANDROID_NDK_HOME`,
+`ANDROID_HOME`, or the usual install locations) and generate the
+machine-specific `core/.cargo/config.toml` from `config.toml.example` —
+nothing machine-specific is stored in the repository.
+
 Produces:
 
 | Target | Artifacts |
 |---|---|
 | Host (Windows) | `core/target/release/vqrlib_ffi.dll`, `vqrlib_jni.dll` |
+| Host (Linux) | `core/target/release/libvqrlib_ffi.so`, `libvqrlib_jni.so` |
 | Android arm64 | `core/target/aarch64-linux-android/release/libvqrlib_{ffi,jni}.so` |
 | Android armv7 | `core/target/armv7-linux-androideabi/release/…` |
 | Android x86_64 | `core/target/x86_64-linux-android/release/…` |
@@ -74,6 +87,19 @@ cd java
 cd apps/flutter_desktop_demo
 flutter pub get
 flutter run -d windows
+```
+
+**JavaFX desktop (Linux / WSL)**
+```bash
+cd java/javafx-linux-demo
+./build.sh        # or ./run-test.sh for the headless round-trip test
+./run.sh
+```
+
+**Flutter desktop (Linux / WSL)**
+```bash
+cd apps/flutter_linux_desktop_demo
+./run-linux.sh    # builds the bundle if needed, then launches it
 ```
 
 **Flutter Android**

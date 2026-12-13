@@ -70,7 +70,7 @@ import java.util.concurrent.atomic.AtomicLong;
  *
  * <p>Example:</p>
  * <pre>
- * java -Dvqrlib.library=C:/P/200.DEV/vqrlib/core/target/release/vqrlib_jni.dll \
+ * java -Dvqrlib.library=&lt;repo&gt;/core/target/release/vqrlib_jni.dll \
  *      -Ddemo.selftest=all --module-path &lt;javafx jars&gt; \
  *      --add-modules javafx.controls,javafx.graphics,javafx.base \
  *      -cp "out/vqrlib-java;out/demo" demo.VqrDemoApp

@@ -74,6 +74,13 @@ impl WebcamSource {
     }
 }
 
+impl WebcamSource {
+    /// Resolution the camera stream was negotiated at.
+    pub fn resolution(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+}
+
 impl FrameSource for WebcamSource {
     fn kind(&self) -> FrameSourceKind {
         FrameSourceKind::Webcam

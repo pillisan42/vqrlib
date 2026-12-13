@@ -42,10 +42,11 @@ function Get-JavaMajor {
 function Find-JdkBin {
     $cands = @()
     if ($env:VQR_JDK)   { $cands += $env:VQR_JDK }
-    # Preferred runtime: the Zulu 17 install below, ahead of JAVA_HOME.
-    $cands += @('C:\P\300.APPS\JRE\zulu17.70.201-ca-jdk17.0.21.1-win_x64')
+    # Common install locations (Zulu first), discovered dynamically so the
+    # script works on any machine.
+    $pf = ${env:ProgramFiles}
+    $cands += @(Get-ChildItem -Path "$pf\Zulu", "$pf\Java", "$pf\Eclipse Adoptium", "$pf\Microsoft", "$pf\Temurin" -Directory -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
     if ($env:JAVA_HOME) { $cands += $env:JAVA_HOME }
-    $cands += @('C:\Program Files\Zulu\zulu-21', 'C:\Program Files\Java\jdk-21')
     foreach ($c in $cands) {
         if (-not $c) { continue }
         $bin = Join-Path $c 'bin'
@@ -58,7 +59,7 @@ function Find-JdkBin {
     throw "no JRE/JDK 17+ found. Set `$env:VQR_JDK (or JAVA_HOME) to a JDK 17+."
 }
 $java = Join-Path (Find-JdkBin) 'java.exe'
-$dll  = if ($env:vqrlibDll) { $env:vqrlibDll } else { "C:\P\200.DEV\vqrlib\core\target\release\vqrlib_jni.dll" }
+$dll  = if ($env:vqrlibDll) { $env:vqrlibDll } else { (Resolve-Path (Join-Path $javaRoot '..\core\target\release\vqrlib_jni.dll')).Path }
 if (-not (Test-Path $dll)) { throw "native library not found: $dll (set `$env:vqrlibDll)" }
 
 $modPath = @((Get-ChildItem $jfx -Filter 'javafx-*-21.0.4-win.jar').FullName) -join ';'

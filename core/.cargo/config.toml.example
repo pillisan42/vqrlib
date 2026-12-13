@@ -1,0 +1,43 @@
+# Cross-compilation config for the vqrlib Rust workspace.
+#
+# This is a TEMPLATE: copy it to config.toml (same directory) and replace
+# __NDK__ with your Android NDK root, __HOST__ with your host prebuilt folder
+# name (windows-x86_64, linux-x86_64 or darwin-x86_64), and __EXE__ with
+# ".cmd" on Windows (empty on Linux/macOS), e.g.
+#
+#   C:/Users/you/AppData/Local/Android/Sdk/ndk/27.0.12077973
+#
+# scripts/build-rust.ps1 and scripts/build-rust.sh do this automatically:
+# they locate the NDK (ANDROID_NDK_HOME / ANDROID_HOME / common install
+# locations) and generate core/.cargo/config.toml before building Android
+# targets. config.toml itself is git-ignored because it is machine-specific.
+#
+# `--no-default-features` matters on Android: the `capture` feature pulls in
+# nokhwa / xcap / arboard, none of which target Android. On Android the camera
+# is owned by Kotlin/Dart and frames are pushed in with vqr_receiver_push_gray.
+#
+# 16 KB PAGE SIZE.  Android 15+ ships devices configured with 16 KB memory pages.
+# Every LOAD segment of a native library must then be aligned to 16384, or the app
+# fails to load with "unsupported page size" / Play rejects the upload. NDK r27
+# still aligns to 4 KB by default -- only r28+ changed that -- so the alignment
+# is forced explicitly on every Android target below.
+#
+# Verify after building:
+#   llvm-readelf -l libvqrlib_ffi.so | grep LOAD     # Align must be 0x4000
+
+[target.aarch64-linux-android]
+ar = "__NDK__/toolchains/llvm/prebuilt/__HOST__/bin/llvm-ar__EXE__"
+linker = "__NDK__/toolchains/llvm/prebuilt/__HOST__/bin/aarch64-linux-android21-clang__EXE__"
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]
+[target.armv7-linux-androideabi]
+ar = "__NDK__/toolchains/llvm/prebuilt/__HOST__/bin/llvm-ar__EXE__"
+linker = "__NDK__/toolchains/llvm/prebuilt/__HOST__/bin/armv7a-linux-androideabi21-clang__EXE__"
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]
+[target.i686-linux-android]
+ar = "__NDK__/toolchains/llvm/prebuilt/__HOST__/bin/llvm-ar__EXE__"
+linker = "__NDK__/toolchains/llvm/prebuilt/__HOST__/bin/i686-linux-android21-clang__EXE__"
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384", "-C", "target-cpu=x86"]
+[target.x86_64-linux-android]
+ar = "__NDK__/toolchains/llvm/prebuilt/__HOST__/bin/llvm-ar__EXE__"
+linker = "__NDK__/toolchains/llvm/prebuilt/__HOST__/bin/x86_64-linux-android21-clang__EXE__"
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]

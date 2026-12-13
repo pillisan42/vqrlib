@@ -1,0 +1,3 @@
+tags:
+  native:
+    description: Tests that exercise the real vqrlib_ffi native library.

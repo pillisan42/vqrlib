@@ -14,7 +14,11 @@
     camera is owned by Kotlin/Dart and frames are pushed in with
     vqr_receiver_push_gray.
 
-    Requires: Rust, and the Android NDK (path set in core/.cargo/config.toml).
+    Requires: Rust, and the Android NDK. The NDK is located automatically
+    ($env:ANDROID_NDK_HOME, $env:ANDROID_HOME\ndk\*, or the usual install
+    locations) and core/.cargo/config.toml is generated from
+    core/.cargo/config.toml.example - no machine-specific paths are stored
+    in the repository.
 
 .EXAMPLE
     ./build-rust.ps1              # host + all Android ABIs
@@ -41,6 +45,28 @@ try {
     }
 
     if (-not $HostOnly) {
+        # Locate the NDK and (re)generate the machine-specific cargo config.
+        $ndk = $null
+        if ($env:ANDROID_NDK_HOME -and (Test-Path $env:ANDROID_NDK_HOME)) { $ndk = $env:ANDROID_NDK_HOME }
+        if (-not $ndk -and $env:ANDROID_HOME) {
+            $ndk = Get-ChildItem "$env:ANDROID_HOME\ndk" -Directory -ErrorAction SilentlyContinue |
+                   Sort-Object Name -Descending | Select-Object -First 1 -ExpandProperty FullName
+        }
+        if (-not $ndk) {
+            # Usual per-user install location, any user on this machine.
+            $found = Get-ChildItem "C:\Users\*\AppData\Local\Android\Sdk\ndk" -Directory -ErrorAction SilentlyContinue |
+                     Sort-Object Name -Descending | Select-Object -First 1 -ExpandProperty FullName
+            if ($found) { $ndk = $found }
+        }
+        if (-not $ndk) { throw "Android NDK not found. Set `$env:ANDROID_NDK_HOME (or ANDROID_HOME)." }
+        if ($env:OS -eq "Windows_NT") { $hostDir = "windows-x86_64"; $exe = ".cmd" }
+        elseif ($IsMacOS) { $hostDir = "darwin-x86_64"; $exe = "" }
+        else { $hostDir = "linux-x86_64"; $exe = "" }
+        $example = Get-Content (Join-Path $root "core\.cargo\config.toml.example") -Raw
+        $example = $example.Replace("__NDK__", $ndk.Replace("\", "/")).Replace("__HOST__", $hostDir).Replace("__EXE__", $exe)
+        Set-Content -Path (Join-Path $root "core\.cargo\config.toml") -Value $example -NoNewline
+        Write-Host "cargo config generated (NDK: $ndk)" -ForegroundColor Green
+
         foreach ($target in @("aarch64-linux-android", "armv7-linux-androideabi", "x86_64-linux-android")) {
             Write-Host "`n==> ANDROID $target" -ForegroundColor Cyan
             cargo $cmd -p vqrlib-ffi -p vqrlib-jni --no-default-features --release --target $target

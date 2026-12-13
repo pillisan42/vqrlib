@@ -9,15 +9,19 @@ if (-not (Test-Path "$out\test\VqrRoundTripTest.class")) {
 }
 
 function Find-JdkBin {
+    if ($env:VQR_JDK -and (Test-Path "$env:VQR_JDK\bin\java.exe")) { return "$env:VQR_JDK\bin" }
     if ($env:JAVA_HOME -and (Test-Path "$env:JAVA_HOME\bin\java.exe")) { return "$env:JAVA_HOME\bin" }
-    foreach ($c in @('C:\Program Files\Zulu\zulu-21', 'C:\Program Files\Java\jdk-21')) {
-        if (Test-Path "$c\bin\java.exe") { return "$c\bin" }
+    $pf = ${env:ProgramFiles}
+    foreach ($dir in @('Zulu', 'Java', 'Eclipse Adoptium', 'Microsoft', 'Temurin')) {
+        foreach ($c in @(Get-ChildItem -Path "$pf\$dir" -Directory -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })) {
+            if (Test-Path "$c\bin\java.exe") { return "$c\bin" }
+        }
     }
-    throw "java not found. Set JAVA_HOME to a JDK 21."
+    throw "java not found. Set VQR_JDK or JAVA_HOME to a JDK 17+."
 }
 $java = Join-Path (Find-JdkBin) 'java.exe'
 
-$dll = if ($env:vqrlibDll) { $env:vqrlibDll } else { "C:\P\200.DEV\vqrlib\core\target\release\vqrlib_jni.dll" }
+$dll = if ($env:vqrlibDll) { $env:vqrlibDll } else { (Resolve-Path (Join-Path $root '..\core\target\release\vqrlib_jni.dll')).Path }
 
 & $java "-Dvqrlib.library=$dll" -cp "$out\vqrlib-java;$out\test" VqrRoundTripTest
 exit $LASTEXITCODE

@@ -28,7 +28,7 @@ jni = "0.22"
 
 # Desktop-only capture sources (see vqrlib-capture)
 nokhwa = { version = "0.10", default-features = false, features = ["input-native"] }
-xcap = "0.0"
+xcap = "0.1"
 arboard = "3"
 
 [profile.release]

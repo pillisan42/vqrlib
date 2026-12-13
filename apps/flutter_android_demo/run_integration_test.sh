@@ -3,10 +3,23 @@
 # permission dialog (flutter test reinstalls the APK, wiping any pm grant).
 set -u
 export MSYS_NO_PATHCONV=1
-ADB="C:/Users/mapst/AppData/Local/Android/Sdk/platform-tools/adb.exe"
 APP=com.vqrlib.flutter_android_demo
 
-cd "C:/P/200.DEV/vqrlib/apps/flutter_android_demo" || exit 1
+# Resolve adb: $ADB override, then PATH, then ANDROID_HOME, then the usual
+# Windows location. No machine-specific hard-coded paths.
+cd "$(dirname "$0")" || exit 1
+if [ -z "${ADB:-}" ]; then
+  if command -v adb >/dev/null 2>&1; then
+    ADB=adb
+  elif [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/platform-tools/adb" ]; then
+    ADB="$ANDROID_HOME/platform-tools/adb"
+  elif [ -n "${LOCALAPPDATA:-}" ] && [ -x "$LOCALAPPDATA/Android/Sdk/platform-tools/adb.exe" ]; then
+    ADB="$LOCALAPPDATA/Android/Sdk/platform-tools/adb.exe"
+  else
+    echo "adb not found: set \$ADB or \$ANDROID_HOME" >&2
+    exit 1
+  fi
+fi
 
 flutter test integration_test/app_test.dart -d emulator-5554 > /tmp/vqr_itest.log 2>&1 &
 FT=$!

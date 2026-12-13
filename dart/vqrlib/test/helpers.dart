@@ -19,11 +19,14 @@ String findNativeLibrary() {
           ? 'libvqrlib_ffi.dylib'
           : 'libvqrlib_ffi.so';
 
+  // Paths are resolved relative to this file (…/dart/vqrlib/test/helpers.dart),
+  // so they work in any checkout location.
+  final here = File.fromUri(Platform.script).parent.path;
   final candidates = <String>[
     '../../core/target/release/$name',
     '../../../core/target/release/$name',
     'core/target/release/$name',
-    r'C:/P/200.DEV/vqrlib/core/target/release/' + name,
+    '$here/../../../core/target/release/$name',
   ];
   for (final c in candidates) {
     if (File(c).existsSync()) return File(c).absolute.path;
