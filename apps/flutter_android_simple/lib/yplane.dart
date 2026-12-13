@@ -40,9 +40,29 @@ Uint8List extractYPlane({
   if (pixelStride < 1) {
     throw ArgumentError.value(pixelStride, 'pixelStride', 'must be >= 1');
   }
+  // Stride safety: some devices report bytesPerRow > width on an already
+  // trimmed buffer. If the reported stride doesn't fit the buffer but the
+  // packed one does, use the packed stride instead of throwing.
+  var stride = rowStride;
+  if (bytes.length < (height - 1) * stride + width &&
+      bytes.length >= width * height) {
+    stride = width;
+  }
+
   final out = Uint8List(width * height);
+  if (pixelStride == 1) {
+    // Fast path: contiguous per-row memcpy (setRange) instead of a
+    // per-byte Dart loop — several times faster at 1080p, which matters
+    // because this runs on EVERY camera frame inside the detector isolates.
+    for (var row = 0; row < height; row++) {
+      final srcRow = row * stride;
+      final dst = row * width;
+      out.setRange(dst, dst + width, bytes, srcRow);
+    }
+    return out;
+  }
   for (var row = 0; row < height; row++) {
-    final srcRow = row * rowStride;
+    final srcRow = row * stride;
     var dst = row * width;
     for (var col = 0; col < width; col++) {
       out[dst++] = bytes[srcRow + col * pixelStride];

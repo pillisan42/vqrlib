@@ -95,6 +95,18 @@ class _ReceivePageState extends State<ReceivePage> {
   /// live data-rate estimate shown next to the frame count.
   int _ingested = 0;
 
+  /// Diagnostics for the status line: camera frames delivered while
+  /// scanning, frames dropped because all detectors were busy, accumulated
+  /// detector scan time (µs), and codes found by the grid-split vs the
+  /// whole-frame union pass. Together with [_framesScanned] they show
+  /// WHERE the bottleneck is — capture fps, scan throughput, or decode
+  /// yield — instead of leaving it to guesswork.
+  int _camFrames = 0;
+  int _drops = 0;
+  int _scanUs = 0;
+  int _gridCodes = 0;
+  int _unionCodes = 0;
+
   /// Set in [dispose]: [ _teardownInner] must not setState on a defunct
   /// element (its final setState runs synchronously during dispose when no
   /// camera/receiver cleanup was needed).
@@ -170,6 +182,11 @@ class _ReceivePageState extends State<ReceivePage> {
         _warning = null;
         _ingested = 0;
         _framesScanned = 0;
+        _camFrames = 0;
+        _drops = 0;
+        _scanUs = 0;
+        _gridCodes = 0;
+        _unionCodes = 0;
         _lastChunks = 0;
         _lastUiUpdate = null;
         _lastPushAt = null;
@@ -214,6 +231,7 @@ class _ReceivePageState extends State<ReceivePage> {
   /// fresh view of the same animation; queued stale frames only add latency).
   void _onFrame(CameraImage image) {
     if (!_scanning || _received != null || _rx == null) return;
+    _camFrames++;
     if (_detectorFrames.every((s) => s == null)) return; // pool not ready yet
     try {
       if (!_fastScan) {
@@ -236,7 +254,10 @@ class _ReceivePageState extends State<ReceivePage> {
           break;
         }
       }
-      if (idx < 0) return; // all detectors busy — drop this frame
+      if (idx < 0) {
+        _drops++; // all detectors busy — drop this frame
+        return;
+      }
       _detectorNext = (idx + 1) % _detectorCount;
       _detectorBusy[idx] = true;
       final plane = image.planes.first; // Y (luma)
@@ -276,6 +297,9 @@ class _ReceivePageState extends State<ReceivePage> {
       case 'scan':
         final id = m['id'] as int;
         if (id >= 0 && id < _detectorCount) _detectorBusy[id] = false;
+        _scanUs += (m['ms'] as int?) ?? 0;
+        _gridCodes += (m['grid'] as int?) ?? 0;
+        _unionCodes += (m['union'] as int?) ?? 0;
         _ingestWires((m['frames'] as List<Object?>).cast<Uint8List>());
         break;
       case 'error':
@@ -341,8 +365,26 @@ class _ReceivePageState extends State<ReceivePage> {
       if (elSec >= 1) {
         final kbPerSec =
             chunkLen > 0 ? _ingested * chunkLen / 1024 / elSec : null;
+        // Bottleneck diagnostics: capture fps (what the camera delivers),
+        // scan throughput + average scan time (detector pool capacity),
+        // grid yield per scan (decode quality), and the drop rate (frames
+        // discarded because all detectors were busy).
+        final scans = _framesScanned;
+        final camFps = _camFrames / elSec;
+        final scanPerSec = scans / elSec;
+        final avgMs = scans > 0 ? _scanUs / 1000 / scans : 0.0;
+        final gridPerScan = scans > 0 ? _gridCodes / scans : 0.0;
+        final dropPct = _camFrames > 0 ? 100.0 * _drops / _camFrames : 0.0;
+        // The union pass only shows up when the grid came up empty
+        // (layout mismatch or total miss) — surface its yield too.
+        final unionTxt = _unionCodes > 0 && scans > 0
+            ? ' · union ${(_unionCodes / scans).toStringAsFixed(1)}/scan'
+            : '';
         rateTxt = ' · ≈${(_ingested / elSec).toStringAsFixed(1)} codes/s'
-            '${kbPerSec != null ? ' · ≈${kbPerSec.toStringAsFixed(1)} KB/s' : ''}';
+            '${kbPerSec != null ? ' · ≈${kbPerSec.toStringAsFixed(1)} KB/s' : ''}'
+            '\n  cam ${camFps.toStringAsFixed(0)}/s · scan ${scanPerSec.toStringAsFixed(0)}/s'
+            ' ${avgMs.toStringAsFixed(0)}ms · grid ${gridPerScan.toStringAsFixed(1)}/scan'
+            '$unionTxt · drop ${dropPct.toStringAsFixed(0)}%';
       }
     }
     setState(() {
@@ -692,6 +734,7 @@ void _detectorIsolate(Map<Object?, Object?> args) {
     if (msg is! Map) return;
     final m = Map<Object?, Object?>.from(msg);
     try {
+      final t0 = DateTime.now().microsecondsSinceEpoch;
       final gray = extractYPlane(
         bytes: m['px'] as Uint8List,
         width: m['w'] as int,
@@ -704,20 +747,37 @@ void _detectorIsolate(Map<Object?, Object?> args) {
       final mx = m['max'] as int? ?? 4;
       final maxCodes = mx < 1 ? 1 : (mx > 4 ? 4 : mx);
       final wires = <Uint8List>[];
+      var gridCodes = 0;
+      var unionCodes = 0;
       // Grid-split scan first: per-cell single-code scans recover grid
       // layouts (2x2) that defeat the whole-image multi-code detector.
       final cols = m['cols'] as int? ?? 0;
       final rows = m['rows'] as int? ?? 0;
       if (cols > 1 || rows > 1) {
-        wires.addAll(scanGrayGrid(gray, w, h, cols: cols, rows: rows));
+        final g = scanGrayGrid(gray, w, h, cols: cols, rows: rows);
+        wires.addAll(g);
+        gridCodes = g.length;
       }
-      // Still short of the expected count? Also do a whole-frame pass — it
-      // covers layouts that don't match the split (e.g. a one-row sender)
-      // and picks up whatever the misaligned split missed.
-      if (wires.length < maxCodes) {
-        wires.addAll(scanGrayMulti(gray, w, h, maxCodes: maxCodes));
+      // Whole-frame pass ONLY when the grid came up completely empty: a
+      // partial grid hit means the split is aligned, and on a 2x2 layout
+      // the whole-image multi-code detector adds ~nothing (it decodes only
+      // ~1 of 4) while costing 2-4x the time. Grid==0 means a layout
+      // mismatch (e.g. an old one-row sender) or a total miss — then the
+      // union pass is worth its cost.
+      if (wires.isEmpty) {
+        final u = scanGrayMulti(gray, w, h, maxCodes: maxCodes);
+        wires.addAll(u);
+        unionCodes = u.length;
       }
-      out.send(<String, Object?>{'type': 'scan', 'id': id, 'frames': wires});
+      final ms = (DateTime.now().microsecondsSinceEpoch - t0) ~/ 1000;
+      out.send(<String, Object?>{
+        'type': 'scan',
+        'id': id,
+        'frames': wires,
+        'ms': ms,
+        'grid': gridCodes,
+        'union': unionCodes,
+      });
     } on Object catch (e) {
       out.send(
           <String, Object?>{'type': 'error', 'id': id, 'message': '$e'});

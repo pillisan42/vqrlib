@@ -396,13 +396,13 @@ class MainActivity : AppCompatActivity() {
             val rc = if (maxCodes > 1) {
                 // Grid-aware ingest: the 2×2 sender layout DEFEATS the
                 // whole-image multi-code detector, so scan single-code
-                // cells instead; if the split comes up short of the
-                // expected count, also do a whole-frame pass (covers
-                // layouts that don't match the split).
+                // cells instead; the whole-frame union pass runs ONLY when the
+                // grid came up completely empty (layout mismatch or total
+                // miss — a partial hit means the split is aligned).
                 val cols = 2
                 val rows = if (maxCodes == 4) 2 else 1
                 val wires = ArrayList(VqrLib.scanGrayGrid(out, width, height, cols, rows, 1))
-                if (wires.size < maxCodes) {
+                if (wires.isEmpty()) {
                     wires.addAll(VqrLib.scanGrayMulti(out, width, height, maxCodes))
                 }
                 var r = VqrReceiver.RESULT_NOTHING

@@ -1094,15 +1094,16 @@ public final class VqrDemoApp extends Application {
                         // Multi-channel senders lay codes out in a grid
                         // (2×2 for four) that DEFEATS the whole-image
                         // multi-code detector — scan a grid of single-code
-                        // cells instead. If the split comes up short of the
-                        // expected count, also do a whole-frame pass: it
-                        // covers layouts that don't match the split.
+                        // cells instead. The whole-frame union pass runs ONLY when the
+                        // grid came up completely empty: a partial hit means
+                        // the split is aligned, and on a 2x2 layout the
+                        // whole-image detector adds ~nothing for 2-4x cost.
                         int cols = 2;
                         int rows = maxCodes == 4 ? 2 : 1;
                         List<byte[]> wires = new ArrayList<>(VqrLib.scanGrayGrid(
                                 frame.pixels(), frame.width(), frame.height(),
                                 cols, rows, 1));
-                        if (wires.size() < maxCodes) {
+                        if (wires.isEmpty()) {
                             wires.addAll(VqrLib.scanGrayMulti(
                                     frame.pixels(), frame.width(), frame.height(),
                                     maxCodes));

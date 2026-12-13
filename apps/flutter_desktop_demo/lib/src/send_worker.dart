@@ -230,7 +230,7 @@ void _sendEntry(_BootArgs args) {
           sender = VqrSender(payload, config: cfg);
           final s = sender!;
           final fps = (m['fps'] as int?) ?? 12;
-          final periodMs = (1000 / fps).clamp(20, 1000).round();
+          final periodMs = (1000 / fps).clamp(15, 1000).round(); // >=15 ms so a 60 fps pick really runs at 60
           index = 0;
           args.ui.send({
             'ev': SendEv.started,

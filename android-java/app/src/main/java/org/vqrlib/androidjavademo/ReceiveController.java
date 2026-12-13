@@ -323,14 +323,14 @@ final class ReceiveController {
             if (maxCodes > 1) {
                 // Grid-aware ingest: the 2×2 sender layout DEFEATS the
                 // whole-image multi-code detector, so scan single-code
-                // cells instead; if the split comes up short of the
-                // expected count, also do a whole-frame pass (covers
-                // layouts that don't match the split).
+                // cells instead; the whole-frame union pass runs ONLY when the
+                // grid came up completely empty (layout mismatch or total
+                // miss — a partial hit means the split is aligned).
                 int cols = 2;
                 int rows = maxCodes == 4 ? 2 : 1;
                 List<byte[]> wires = new ArrayList<>(
                         VqrLib.scanGrayGrid(gray, width, height, cols, rows, 1));
-                if (wires.size() < maxCodes) {
+                if (wires.isEmpty()) {
                     wires.addAll(VqrLib.scanGrayMulti(gray, width, height, maxCodes));
                 }
                 result = PushResult.SKIPPED;

@@ -293,16 +293,16 @@ void _recvEntry(SendPort ui) {
           framesPushed++;
           // Multi-channel senders lay codes out in a grid (2×2 for four)
           // that DEFEATS the whole-image multi-code detector — so scan a
-          // grid of single-code cells instead (scanGrayGrid). If the split
-          // comes up short of the expected count, also do a whole-frame
-          // pass: it covers layouts that don't match the split and picks
-          // up whatever the misaligned split missed.
+          // grid of single-code cells instead (scanGrayGrid). The whole-frame
+          // union pass runs ONLY when the grid came up completely empty: a
+          // partial hit means the split is aligned, and on a 2x2 layout the
+          // whole-image detector adds ~nothing while costing 2-4x.
           PushResult result = PushResult.skipped;
           if (maxCodes > 1) {
             final cols = 2;
             final rows = maxCodes == 4 ? 2 : 1;
             var wires = scanGrayGrid(y.bytes, w, h, cols: cols, rows: rows);
-            if (wires.length < maxCodes) {
+            if (wires.isEmpty) {
               wires = <Uint8List>[
                 ...wires,
                 ...scanGrayMulti(y.bytes, w, h, maxCodes: maxCodes),
