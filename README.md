@@ -32,10 +32,40 @@ java/javafx-demo/         JavaFX desktop demo        (Send + Receive)
 android/                  Plain Android app, Kotlin + CameraX → JNI   (Send + Receive)
 apps/flutter_desktop_demo/  Flutter Windows app     (Send + Receive)
 apps/flutter_android_demo/  Flutter Android app     (Send + Receive)
+apps/flutter_android_simple/ Flutter Android app    (VQR — Send + Receive, multi-QR)
 
 docs/                     PROTOCOL.md · ARCHITECTURE.md
 scripts/                  build-rust.ps1 · build-rust.sh
 ```
+
+---
+
+## VQR — the simple Android app
+
+`apps/flutter_android_simple/` is a minimal sender/receiver app for Android 10–17.
+It opens on **Receive** (camera → system save dialog, no storage permission), and
+**Send** flashes a file as a loop of animated QR codes — optionally brotli-compressed,
+with the original file name encoded into the transfer so the receiver can propose it.
+
+Send mode supports **1/2/4 QR channels**: the same frame loop, phase-shifted across
+channels (2 → 0 and ½; 4 → 0, ¼, ½, ¾), and from the second loop on each channel
+plays the frames in a fresh random order — every frame still runs exactly once per
+loop. The Receive side ingests up to that many codes per camera frame, which speeds
+long transfers up (the fountain decoder is order-agnostic).
+
+<table>
+  <tr>
+    <td><img src="apps/flutter_android_simple/doc/screenshots/device-send-1-channel.png" width="260" alt="Send mode with 1 QR channel"></td>
+    <td><img src="apps/flutter_android_simple/doc/screenshots/device-send-4-channels.png" width="260" alt="Send mode with 4 phase-shifted QR channels"></td>
+  </tr>
+  <tr>
+    <td><em>Send mode — 1 QR channel</em></td>
+    <td><em>Send mode — 4 phase-shifted QR channels</em></td>
+  </tr>
+</table>
+
+> Screenshots captured from the running app on a real device via
+> `adb exec-out screencap -p`.
 
 ---
 
