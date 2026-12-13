@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">vqrlib (Java)</string>
+
+    <!-- mode switch -->
+    <string name="mode_send">Send</string>
+    <string name="mode_receive">Receive</string>
+
+    <!-- send panel -->
+    <string name="hint_payload">Payload text to send</string>
+    <string name="default_payload">Hello from vqrlib — pure Java Android demo!</string>
+    <string name="btn_pick_file">Load file…</string>
+    <string name="label_scheme">Scheme</string>
+    <string name="scheme_fast">FAST</string>
+    <string name="scheme_compat">COMPAT</string>
+    <string name="hint_chunk_len">Chunk len (-1 = default)</string>
+    <string name="hint_redundancy">Redundancy (-1 = default)</string>
+    <string name="hint_fps">FPS (-1 = default)</string>
+    <string name="hint_scale">Scale (-1 = default)</string>
+    <string name="label_ec_level">EC level</string>
+    <string name="cb_compressed">Compressed</string>
+    <string name="btn_start">Start</string>
+    <string name="btn_stop">Stop</string>
+    <string name="btn_save_gif">Save GIF</string>
+    <string name="send_idle">idle — press Start</string>
+    <string name="qr_preview">Animated QR frame</string>
+
+    <!-- receive panel -->
+    <string name="btn_reset">Reset receiver</string>
+    <string name="btn_save_payload">Save payload</string>
+    <string name="btn_import_gif">Import GIF</string>
+    <string name="btn_self_test">Self-test</string>
+    <string name="recv_waiting">waiting for camera frames…</string>
+    <string name="camera_denied">camera permission denied — cannot receive</string>
+
+    <string-array name="ec_levels">
+        <item>default</item>
+        <item>L</item>
+        <item>M</item>
+        <item>Q</item>
+        <item>H</item>
+    </string-array>
+</resources>

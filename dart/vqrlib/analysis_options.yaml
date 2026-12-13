@@ -1,0 +1,12 @@
+include: package:lints/recommended.yaml
+
+analyzer:
+  exclude:
+    # ffigen output: machine-generated, byte-accurate to the C header.
+    - lib/src/generated/**
+  language:
+    strict-casts: true
+
+linter:
+  rules:
+    - prefer_final_locals

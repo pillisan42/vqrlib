@@ -1,0 +1,39 @@
+# Rust
+core/target/
+**/*.rs.bk
+
+# Java / JavaFX
+java/lib/
+java/**/build/
+java/**/out/
+*.class
+*.jar
+!gradle-wrapper.jar
+
+# Android
+android/**/build/
+android/**/.gradle/
+android/tools/
+android/**/local.properties
+*.apk
+*.aab
+
+# Flutter / Dart
+dart/**/.dart_tool/
+dart/**/build/
+apps/**/.dart_tool/
+apps/**/build/
+apps/**/.flutter-plugins*
+apps/**/pubspec.lock
+.dart_tool/
+
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# OS / junk
+.DS_Store
+Thumbs.db
+*.log
+tmp/

@@ -1,0 +1,369 @@
+package org.vqrlib.androiddemo
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.util.Size
+import android.view.View
+import android.widget.Button
+import android.widget.EditText
+import android.widget.ImageView
+import android.widget.ProgressBar
+import android.widget.TextView
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.view.PreviewView
+import androidx.core.content.ContextCompat
+import org.vqrlib.VqrException
+import org.vqrlib.VqrLib
+import org.vqrlib.VqrReceiver
+import org.vqrlib.VqrSender
+import java.util.concurrent.Executors
+import kotlin.math.min
+
+/**
+ * Single-activity demo: Send mode (animated QR on screen) and Receive mode
+ * (camera frames pushed into the native receiver as grayscale).
+ */
+class MainActivity : AppCompatActivity() {
+
+    private val tag = "vqrlib-demo"
+
+    // --- shared -------------------------------------------------------------
+    private lateinit var btnModeSend: Button
+    private lateinit var btnModeReceive: Button
+    private lateinit var sendPanel: View
+    private lateinit var receivePanel: View
+
+    // --- send mode ----------------------------------------------------------
+    private lateinit var etPayload: EditText
+    private lateinit var etFps: EditText
+    private lateinit var btnSendStart: Button
+    private lateinit var btnSendStop: Button
+    private lateinit var ivQr: ImageView
+    private lateinit var tvSendStatus: TextView
+
+    private val handler = Handler(Looper.getMainLooper())
+    @Volatile private var sender: VqrSender? = null
+    private var frameIndex = 0
+    private var frameCount = 0
+    private var fpsMillis = 100L
+    private var sending = false
+
+    // --- receive mode -------------------------------------------------------
+    private lateinit var pvPreview: PreviewView
+    private lateinit var pbProgress: ProgressBar
+    private lateinit var tvRecvStatus: TextView
+    private lateinit var tvResult: TextView
+    private lateinit var btnReset: Button
+
+    /** Single thread that owns the receiver — no concurrent access. */
+    private val frameExecutor = Executors.newSingleThreadExecutor()
+    @Volatile private var receiver: VqrReceiver? = null
+    @Volatile private var receiveCompleted = false
+    @Volatile private var cameraBound = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+
+        btnModeSend = findViewById(R.id.btnModeSend)
+        btnModeReceive = findViewById(R.id.btnModeReceive)
+        sendPanel = findViewById(R.id.sendPanel)
+        receivePanel = findViewById(R.id.receivePanel)
+
+        etPayload = findViewById(R.id.etPayload)
+        etFps = findViewById(R.id.etFps)
+        btnSendStart = findViewById(R.id.btnSendStart)
+        btnSendStop = findViewById(R.id.btnSendStop)
+        ivQr = findViewById(R.id.ivQr)
+        tvSendStatus = findViewById(R.id.tvSendStatus)
+
+        pvPreview = findViewById(R.id.pvPreview)
+        pbProgress = findViewById(R.id.pbProgress)
+        tvRecvStatus = findViewById(R.id.tvRecvStatus)
+        tvResult = findViewById(R.id.tvResult)
+        btnReset = findViewById(R.id.btnReset)
+
+        // Startup log: proves the native library loaded and the JNI ABI matches.
+        // Throws UnsatisfiedLinkError (or a missing-symbol error) if it does not.
+        try {
+            Log.i(tag, "vqrlib native version: ${VqrLib.nativeVersion()}")
+        } catch (e: Throwable) {
+            Log.e(tag, "native library failed to load / call", e)
+            tvSendStatus.text = "ERROR loading libvqrlib_jni: ${e.message}"
+        }
+
+        btnModeSend.setOnClickListener { setMode(send = true) }
+        btnModeReceive.setOnClickListener { setMode(send = false) }
+        btnSendStart.setOnClickListener { startSending() }
+        btnSendStop.setOnClickListener { stopSending() }
+        btnReset.setOnClickListener { resetReceiver() }
+
+        setMode(send = true)
+    }
+
+    // =========================================================================
+    // Mode switching
+    // =========================================================================
+
+    private fun setMode(send: Boolean) {
+        if (send) {
+            sendPanel.visibility = View.VISIBLE
+            receivePanel.visibility = View.GONE
+            stopCamera()
+        } else {
+            sendPanel.visibility = View.GONE
+            receivePanel.visibility = View.VISIBLE
+            stopSending()
+            ensureCameraPermissionAndStart()
+        }
+    }
+
+    // =========================================================================
+    // Send mode
+    // =========================================================================
+
+    private fun startSending() {
+        if (sending) return
+        val payload = etPayload.text.toString().toByteArray(Charsets.UTF_8)
+        if (payload.isEmpty()) {
+            tvSendStatus.text = "payload is empty"
+            return
+        }
+        val fps = etFps.text.toString().toIntOrNull() ?: -1
+        fpsMillis = if (fps > 0) 1000L / fps else 100L
+
+        try {
+            // ONE sender handle for the whole loop, reused frame after frame.
+            val s = VqrSender(payload, /*scheme*/ 0, /*chunkLen*/ -1, /*redundancy*/ -1f,
+                    /*compressed*/ true, /*ecLevel*/ -1, /*scale*/ -1, /*quietZone*/ -1,
+                    /*fps*/ fps)
+            sender = s
+            frameCount = s.frameCount()
+            frameIndex = 0
+            sending = true
+            btnSendStart.isEnabled = false
+            btnSendStop.isEnabled = true
+            tvSendStatus.text = "sending: ${s.payloadLen()} payload bytes, " +
+                    "${s.wirePayloadLen()} wire bytes, $frameCount frames, loop " +
+                    String.format("%.1fs", s.loopDurationSecs())
+            Log.i(tag, "sender started: frames=$frameCount fps=$fps")
+            showFrame()
+            handler.postDelayed(sendLoop, fpsMillis)
+        } catch (e: VqrException) {
+            tvSendStatus.text = "encode failed: ${e.message}"
+            Log.e(tag, "encode failed", e)
+        }
+    }
+
+    /** Renders the current frame via nativeRenderPng -> BitmapFactory. */
+    private val sendLoop = object : Runnable {
+        override fun run() {
+            if (!sending) return
+            showFrame()
+            handler.postDelayed(this, fpsMillis)
+        }
+    }
+
+    private fun showFrame() {
+        val s = sender ?: return
+        try {
+            val png = s.renderPng(frameIndex)
+            val bmp = BitmapFactory.decodeByteArray(png, 0, png.size)
+                ?: throw VqrException("could not decode rendered PNG frame $frameIndex")
+            ivQr.setImageBitmap(bmp)
+            tvSendStatus.text = "frame ${frameIndex + 1}/$frameCount"
+            frameIndex = (frameIndex + 1) % frameCount
+        } catch (e: Throwable) {
+            Log.e(tag, "frame render failed", e)
+            stopSending()
+            tvSendStatus.text = "render failed: ${e.message}"
+        }
+    }
+
+    private fun stopSending() {
+        sending = false
+        handler.removeCallbacks(sendLoop)
+        sender?.close()
+        sender = null
+        btnSendStart.isEnabled = true
+        btnSendStop.isEnabled = false
+        tvSendStatus.text = "stopped"
+    }
+
+    // =========================================================================
+    // Receive mode
+    // =========================================================================
+
+    private fun ensureCameraPermissionAndStart() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+                == PackageManager.PERMISSION_GRANTED) {
+            startCamera()
+        } else {
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAMERA)
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>,
+                                            grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_CAMERA) {
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                startCamera()
+            } else {
+                tvRecvStatus.text = "camera permission denied — cannot receive"
+            }
+        }
+    }
+
+    private fun startCamera() {
+        if (cameraBound || receiver == null) {
+            // Lazy-create the receiver on first camera start.
+            if (receiver == null) {
+                receiver = VqrReceiver(/*scheme*/ 0)
+                receiveCompleted = false
+            }
+        }
+        if (cameraBound) return
+
+        val future = ProcessCameraProvider.getInstance(this)
+        future.addListener({
+            try {
+                val provider = future.get()
+                val preview = Preview.Builder().build().also {
+                    it.setSurfaceProvider(pvPreview.surfaceProvider)
+                }
+                val analysis = ImageAnalysis.Builder()
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .setTargetResolution(Size(640, 480))
+                        .build()
+                analysis.setAnalyzer(frameExecutor, this::onFrame)
+                provider.unbindAll()
+                provider.bindToLifecycle(this@MainActivity, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+                cameraBound = true
+                tvRecvStatus.text = "scanning… (waiting for QR frames)"
+            } catch (e: Exception) {
+                Log.e(tag, "camera start failed", e)
+                tvRecvStatus.text = "camera start failed: ${e.message}"
+            }
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun stopCamera() {
+        if (!cameraBound) return
+        val future = ProcessCameraProvider.getInstance(this)
+        future.addListener({
+            try {
+                future.get().unbindAll()
+            } catch (e: Exception) {
+                Log.w(tag, "unbind failed", e)
+            } finally {
+                cameraBound = false
+            }
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    /** Runs on the single frame executor thread. */
+    private fun onFrame(imageProxy: ImageProxy) {
+        try {
+            val img = imageProxy.image ?: return
+            val width = imageProxy.width
+            val height = imageProxy.height
+            val plane = img.planes[0]
+            val buffer = plane.buffer
+            val rowStride = plane.rowStride
+            val pixelStride = plane.pixelStride // always 1 for the Y plane
+
+            if (pixelStride != 1 || rowStride < width) {
+                Log.w(tag, "unexpected Y-plane strides: row=$rowStride px=$pixelStride w=$width")
+                return
+            }
+
+            // CRITICAL: copy row-by-row. The Y plane's rowStride is usually LARGER
+            // than the image width (alignment padding); a bulk copy of `buffer`
+            // would shift every row and nothing would ever decode.
+            val out = ByteArray(width * height)
+            val rowBuf = ByteArray(rowStride)
+            for (row in 0 until height) {
+                buffer.get(rowBuf, 0, min(rowStride, buffer.remaining()))
+                for (col in 0 until width) {
+                    out[row * width + col] = rowBuf[col * pixelStride]
+                }
+            }
+
+            if (receiveCompleted) return
+            val rx = receiver ?: return
+            val rc = rx.pushGray(width, height, out)
+            when (rc) {
+                VqrReceiver.RESULT_COMPLETE -> {
+                    receiveCompleted = true
+                    val data = rx.takeData()
+                    val text = data?.toString(Charsets.UTF_8)
+                    runOnUiThread {
+                        pbProgress.progress = 100
+                        tvRecvStatus.text = "COMPLETE — received ${data?.size ?: 0} bytes"
+                        tvResult.text = text ?: "<binary payload>"
+                        Log.i(tag, "transfer complete: ${data?.size ?: 0} bytes")
+                    }
+                }
+                VqrReceiver.RESULT_ACCEPTED -> {
+                    val progress = rx.progress()
+                    val total = rx.totalChunks()
+                    val got = rx.receivedChunks()
+                    runOnUiThread {
+                        pbProgress.progress = (progress * 100f).toInt().coerceIn(0, 100)
+                        tvRecvStatus.text = "receiving… ${got}/${total} chunks " +
+                                "(${String.format("%.1f", progress * 100)}%)"
+                    }
+                }
+                VqrReceiver.RESULT_ERROR -> {
+                    Log.e(tag, "pushGray returned error")
+                }
+                else -> { /* RESULT_NOTHING: no QR in this frame */ }
+            }
+        } catch (e: Throwable) {
+            Log.e(tag, "frame processing failed", e)
+        } finally {
+            imageProxy.close()
+        }
+    }
+
+    private fun resetReceiver() {
+        frameExecutor.execute {
+            receiver?.reset()
+            receiveCompleted = false
+            runOnUiThread {
+                pbProgress.progress = 0
+                tvRecvStatus.text = "receiver reset — scanning…"
+                tvResult.text = ""
+            }
+        }
+    }
+
+    // =========================================================================
+    // Lifecycle
+    // =========================================================================
+
+    override fun onDestroy() {
+        super.onDestroy()
+        stopSending()
+        frameExecutor.execute {
+            receiver?.close()
+            receiver = null
+        }
+        frameExecutor.shutdown()
+    }
+
+    companion object {
+        private const val REQ_CAMERA = 42
+    }
+}

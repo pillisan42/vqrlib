@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Simple QR-ish launcher icon (vector, no density buckets needed). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#1B5E20"
+        android:pathData="M0,0h108v108h-108z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M22,22h26v26h-26z M60,22h26v10h-26z M60,38h10h6v10h-16z M22,60h10v10h-10z M38,60h10v10h-10z M60,60h26v26h-26z M28,28h14v14h-14z M66,66h14v14h-14z M52,52h8v8h-8z M22,86h10v-10h-10z M86,22h-0v0z M86,52h0v0z" />
+    <path
+        android:fillColor="#A5D6A7"
+        android:pathData="M52,22h4v42h-4z M22,52h26v4h-26z M76,52h10v4h-10z M52,76h4v10h-4z" />
+</vector>

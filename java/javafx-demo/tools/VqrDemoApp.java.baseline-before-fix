@@ -1,0 +1,566 @@
+package demo;
+
+import javafx.animation.KeyFrame;
+import javafx.animation.Timeline;
+import javafx.application.Application;
+import javafx.application.Platform;
+import javafx.geometry.Insets;
+import javafx.geometry.Pos;
+import javafx.scene.Scene;
+import javafx.scene.control.*;
+import javafx.scene.image.Image;
+import javafx.scene.image.ImageView;
+import javafx.scene.image.PixelWriter;
+import javafx.scene.image.WritableImage;
+import javafx.scene.layout.BorderPane;
+import javafx.scene.paint.Color;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.StackPane;
+import javafx.scene.layout.VBox;
+import javafx.stage.FileChooser;
+import javafx.stage.Screen;
+import javafx.stage.Stage;
+import javafx.util.Duration;
+
+import org.vqrlib.*;
+
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * vqrlib JavaFX demo: single window with a Send / Receive mode toggle.
+ *
+ * <p>Send: type or load a payload, pick encoding options, play the QR frame
+ * loop at the configured fps, save an animated GIF.</p>
+ *
+ * <p>Receive: poll one of four capture sources (webcam / screen / clipboard /
+ * file) on a background thread, feed grayscale frames into a {@link VqrReceiver},
+ * and show live progress until the payload is reassembled.</p>
+ */
+public final class VqrDemoApp extends Application {
+
+    // =======================================================================
+    // App shell
+    // =======================================================================
+
+    private final BorderPane root = new BorderPane();
+    private final SendPane sendPane = new SendPane();
+    private final ReceivePane receivePane = new ReceivePane();
+
+    @Override
+    public void start(Stage stage) {
+        ToggleGroup mode = new ToggleGroup();
+        RadioButton sendBtn = new RadioButton("Send");
+        RadioButton recvBtn = new RadioButton("Receive");
+        sendBtn.setToggleGroup(mode);
+        recvBtn.setToggleGroup(mode);
+        sendBtn.setSelected(true);
+
+        sendPane.build();
+        receivePane.build();
+        StackPane content = new StackPane(sendPane.getRoot(), receivePane.getRoot());
+        root.setCenter(content);
+
+        HBox bar = new HBox(12,
+                new Label("vqrlib demo — " + VqrLib.version()), sendBtn, recvBtn);
+        bar.setPadding(new Insets(8, 12, 8, 12));
+        root.setTop(bar);
+
+        mode.selectedToggleProperty().addListener((obs, oldT, newT) -> {
+            if (newT == null) return;
+            sendPane.setVisible(newT == sendBtn);
+            sendPane.setManaged(newT == sendBtn);
+            receivePane.setVisible(newT == recvBtn);
+            receivePane.setManaged(newT == recvBtn);
+        });
+
+        Scene scene = new Scene(root, 1100, 780);
+        stage.setTitle("vqrlib JavaFX demo");
+        stage.setScene(scene);
+        stage.setOnCloseRequest(e -> {
+            sendPane.shutdown();
+            receivePane.shutdown();
+            Platform.exit();
+        });
+        stage.show();
+
+        // Populate picker lists that need the FX toolkit (monitors, cameras).
+        receivePane.populatePickers();
+    }
+
+    public static void main(String[] args) {
+        launch(args);
+    }
+
+    // =======================================================================
+    // Send mode
+    // =======================================================================
+
+    private final class SendPane {
+        private final BorderPane pane = new BorderPane();
+
+        private final TextArea payloadArea = new TextArea(
+                "Hello from vqrlib!\n\nType a payload here (or load a file),\n"
+              + "press Start, and scan the QR with another device.");
+        private final ComboBox<Scheme> schemeBox = new ComboBox<>();
+        private final TextField chunkLenField = new TextField("0");   // 0 = default
+        private final TextField redundancyField = new TextField("-1"); // -1 = default
+        private final ComboBox<EcLevel> ecBox = new ComboBox<>();
+        private final TextField fpsField = new TextField("24");
+        private final TextField scaleField = new TextField("0");      // 0 = default
+
+        private final ImageView qrView = new ImageView();
+        private final Label frameLabel = new Label("frame - / -");
+        private final Label infoLabel = new Label("");
+        private final Button startBtn = new Button("Start");
+        private final Button stopBtn = new Button("Stop");
+        private final Button saveGifBtn = new Button("Save GIF…");
+
+        private VqrSender sender;          // lives for the whole playback session
+        private Image[] frames;            // pre-decoded PNG frames
+        private int frameIndex;
+        private Timeline timeline;
+
+        void build() {
+            schemeBox.getItems().setAll(Scheme.values());
+            schemeBox.getSelectionModel().select(Scheme.FAST);
+            ecBox.getItems().addAll(EcLevel.L, EcLevel.M, EcLevel.Q, EcLevel.H);
+            ecBox.setEditable(true); // allow "default" via empty text
+
+            HBox opts = new HBox(10,
+                    labeled("Scheme", schemeBox),
+                    labeled("Chunk len (0=default)", chunkLenField),
+                    labeled("Redundancy (-1=default)", redundancyField),
+                    labeled("EC level", ecBox),
+                    labeled("FPS", fpsField),
+                    labeled("Scale (0=default)", scaleField));
+            opts.setPadding(new Insets(8));
+
+            Button loadFileBtn = new Button("Load file…");
+            loadFileBtn.setOnAction(b -> {
+                FileChooser fc = new FileChooser();
+                File f = fc.showOpenDialog(payloadArea.getScene().getWindow());
+                if (f != null) {
+                    try { payloadArea.setText(Files.readString(f.toPath())); }
+                    catch (IOException ex) { alert("Load failed", ex.getMessage()); }
+                }
+            });
+            HBox payloadBtns = new HBox(8, loadFileBtn);
+            VBox left = new VBox(8, opts,
+                    new HBox(8, labeled("Payload", payloadBtns)), payloadArea);
+            HBox.setHgrow(payloadArea, Priority.ALWAYS);
+            VBox.setVgrow(payloadArea, Priority.ALWAYS);
+            left.setPadding(new Insets(8));
+
+            qrView.setPreserveRatio(true);
+            qrView.setFitWidth(520);
+            StackPane imgBox = new StackPane(qrView);
+            imgBox.setStyle("-fx-background-color: white; -fx-border-color: #888;");
+
+            HBox buttons = new HBox(8, startBtn, stopBtn, saveGifBtn);
+            VBox right = new VBox(10, infoLabel, frameLabel, buttons, imgBox);
+            VBox.setVgrow(imgBox, Priority.ALWAYS);
+            right.setPadding(new Insets(8));
+
+            startBtn.setOnAction(e -> startPlayback());
+            stopBtn.setOnAction(e -> stopPlayback());
+            saveGifBtn.setOnAction(e -> saveGif());
+
+            pane.setLeft(left);
+            pane.setRight(right);
+        }
+
+        private void startPlayback() {
+            stopPlayback();
+            byte[] payload = payloadArea.getText().getBytes(StandardCharsets.UTF_8);
+            if (payload.length == 0) { alert("Empty payload", "Type or load a payload first."); return; }
+
+            EncodeConfig cfg = new EncodeConfig()
+                    .scheme(schemeBox.getValue())
+                    .chunkLen(parseInt(chunkLenField.getText(), 0))
+                    .redundancy(parseFloat(redundancyField.getText(), -1f))
+                    .ecLevel(ecBox.getEditor().getText().isBlank() ? null : ecBox.getValue())
+                    .fps(parseInt(fpsField.getText(), 24))
+                    .scale(parseInt(scaleField.getText(), 0));
+
+            // Pre-decode all frames off the FX thread so playback never stalls.
+            int n;
+            try {
+                sender = new VqrSender(payload, cfg);
+                n = sender.frameCount();
+                frames = new Image[n];
+                for (int i = 0; i < n; i++)
+                    frames[i] = new Image(new ByteArrayInputStream(sender.renderPng(i)));
+            } catch (VqrException ex) {
+                if (sender != null) sender.close();
+                sender = null;
+                alert("Encode failed", ex.getMessage());
+                return;
+            }
+
+            int fps = Math.max(1, parseInt(fpsField.getText(), 24));
+            frameIndex = 0;
+            qrView.setImage(frames[0]);
+            frameLabel.setText(String.format("frame 1 / %d", n));
+            infoLabel.setText(String.format(
+                    "payload %d B → wire %d B · %d frames · loop %.2f s @ %d fps%n" +
+                    "(loops forever — there is no ack channel from the receiver)",
+                    sender.payloadLen(), sender.wirePayloadLen(), n,
+                    sender.loopDurationSecs(), fps));
+
+            // AnimationTimer-driven so we can honor an exact fps; simpler: Timeline.
+            timeline = new Timeline(new KeyFrame(Duration.millis(1000 / fps), e -> {
+                frameIndex = (frameIndex + 1) % frames.length;
+                qrView.setImage(frames[frameIndex]);
+                frameLabel.setText(String.format("frame %d / %d", frameIndex + 1, frames.length));
+            }));
+            timeline.setCycleCount(Timeline.INDEFINITE);
+            timeline.play();
+        }
+
+        private void stopPlayback() {
+            if (timeline != null) { timeline.stop(); timeline = null; }
+            if (sender != null) { sender.close(); sender = null; }
+        }
+
+        private void saveGif() {
+            byte[] payload = payloadArea.getText().getBytes(StandardCharsets.UTF_8);
+            if (payload.length == 0) { alert("Empty payload", "Type or load a payload first."); return; }
+            FileChooser fc = new FileChooser();
+            fc.getExtensionFilters().add(new FileChooser.ExtensionFilter("GIF", "*.gif"));
+            fc.setInitialFileName("vqrlib.gif");
+            File out = fc.showSaveDialog(payloadArea.getScene().getWindow());
+            if (out == null) return;
+            try {
+                byte[] gif = VqrLib.encodeGif(payload, currentConfig());
+                Files.write(out.toPath(), gif);
+                infoLabel.setText("Saved " + out.getName() + " (" + gif.length + " bytes)");
+            } catch (Exception ex) {
+                alert("Save GIF failed", ex.getMessage());
+            }
+        }
+
+        private EncodeConfig currentConfig() {
+            return new EncodeConfig()
+                    .scheme(schemeBox.getValue())
+                    .chunkLen(parseInt(chunkLenField.getText(), 0))
+                    .redundancy(parseFloat(redundancyField.getText(), -1f))
+                    .ecLevel(ecBox.getEditor().getText().isBlank() ? null : ecBox.getValue())
+                    .fps(parseInt(fpsField.getText(), 24))
+                    .scale(parseInt(scaleField.getText(), 0));
+        }
+
+        void shutdown() { stopPlayback(); }
+
+        void setVisible(boolean v) { pane.setVisible(v); }
+        void setManaged(boolean m) { pane.setManaged(m); }
+
+        BorderPane getRoot() { return pane; }
+    }
+
+    // =======================================================================
+    // Receive mode
+    // =======================================================================
+
+    private final class ReceivePane {
+        private final BorderPane pane = new BorderPane();
+
+        private final ComboBox<CaptureKind> sourceBox = new ComboBox<>();
+        private final ComboBox<String> cameraBox = new ComboBox<>();
+        private final ComboBox<Integer> monitorBox = new ComboBox<>();
+        private final TextField fileField = new TextField();
+        private final Button chooseFileBtn = new Button("Choose .gif…");
+
+        private final ImageView previewView = new ImageView();
+        private final ProgressBar progressBar = new ProgressBar(0);
+        private final Label progressLabel = new Label("waiting to start");
+        private final Label counterLabel = new Label("");
+        private final Label statusLabel = new Label("");
+        private final Button startBtn = new Button("Start");
+        private final Button stopBtn = new Button("Stop");
+        private final Button resetBtn = new Button("Reset");
+
+        // Completion panel
+        private final VBox doneBox = new VBox(8);
+        private final Label doneLabel = new Label();
+        private final TextArea dataArea = new TextArea();
+        private byte[] receivedData;
+
+        private final AtomicBoolean running = new AtomicBoolean(false);
+        private ExecutorService worker;   // single background thread for capture+decode
+        private VqrReceiver receiver;
+        private VqrCapture capture;
+        private long framesScanned, framesMissed, framesAccepted;
+
+        void build() {
+            sourceBox.getItems().setAll(CaptureKind.values());
+            sourceBox.getSelectionModel().select(CaptureKind.FILE);
+            sourceBox.valueProperty().addListener((o, a, b) -> updateSourceControls());
+
+            cameraBox.setEditable(true);
+            monitorBox.getItems().addAll(0); // filled in populatePickers()
+            monitorBox.getSelectionModel().select(0);
+
+            HBox topRow = new HBox(10,
+                    labeled("Source", sourceBox),
+                    labeled("Camera", cameraBox),
+                    labeled("Monitor", monitorBox),
+                    chooseFileBtn, fileField);
+            HBox.setHgrow(fileField, Priority.ALWAYS);
+            topRow.setPadding(new Insets(8));
+
+            chooseFileBtn.setOnAction(e -> {
+                FileChooser fc = new FileChooser();
+                fc.getExtensionFilters().add(new FileChooser.ExtensionFilter("GIF / image", "*.gif", "*.png"));
+                File f = fc.showOpenDialog(pane.getScene().getWindow());
+                if (f != null) fileField.setText(f.getAbsolutePath());
+            });
+
+            HBox buttons = new HBox(8, startBtn, stopBtn, resetBtn);
+            HBox controls = new HBox(10, topRow, buttons);
+
+            progressBar.setMaxWidth(Double.MAX_VALUE);
+            VBox stats = new VBox(6, progressLabel, progressBar, counterLabel, statusLabel);
+
+            previewView.setPreserveRatio(true);
+            previewView.setFitHeight(260);
+            StackPane previewBox = new StackPane(previewView);
+            previewBox.setStyle("-fx-background-color: #1e1e1e; -fx-border-color: #888;");
+
+            doneLabel.setText("Completed transfer will appear here.");
+            dataArea.setEditable(false);
+            dataArea.setWrapText(true);
+            HBox.setHgrow(dataArea, Priority.ALWAYS);
+            Button saveBtn = new Button("Save to file…");
+            saveBtn.setOnAction(e -> {
+                if (receivedData == null) return;
+                FileChooser fc = new FileChooser();
+                fc.getExtensionFilters().add(new FileChooser.ExtensionFilter("Any", "*.*"));
+                fc.setInitialFileName("vqrlib-received.bin");
+                File out = fc.showSaveDialog(pane.getScene().getWindow());
+                if (out == null) return;
+                try { Files.write(out.toPath(), receivedData); }
+                catch (IOException ex) { alert("Save failed", ex.getMessage()); }
+            });
+            doneBox.getChildren().setAll(doneLabel, dataArea, saveBtn);
+
+            VBox right = new VBox(8, stats, previewBox, doneBox);
+            VBox.setVgrow(previewBox, Priority.ALWAYS);
+            right.setPadding(new Insets(8));
+
+            pane.setTop(controls);
+            pane.setCenter(right);
+
+            startBtn.setOnAction(e -> startReceiving());
+            stopBtn.setOnAction(e -> stopReceiving());
+            resetBtn.setOnAction(e -> {
+                if (receiver != null) receiver.reset();
+                receivedData = null;
+                dataArea.clear();
+                doneLabel.setText("Reset — waiting for a new transfer.");
+                progressBar.setProgress(0);
+                framesScanned = framesMissed = framesAccepted = 0;
+                updateCounters();
+            });
+
+            updateSourceControls();
+        }
+
+        /** Must run on the FX thread (needs Screen for monitors). */
+        void populatePickers() {
+            List<Integer> monitors = new ArrayList<>();
+            for (int i = 0; i < Screen.getScreens().size(); i++) monitors.add(i);
+            monitorBox.getItems().setAll(monitors);
+            if (!monitors.isEmpty()) monitorBox.getSelectionModel().select(0);
+
+            List<String> cams = VqrCapture.listCameras();
+            cameraBox.getItems().setAll(cams);
+            if (!cams.isEmpty()) cameraBox.getSelectionModel().select(0);
+        }
+
+        private void updateSourceControls() {
+            CaptureKind k = sourceBox.getValue();
+            cameraBox.setDisable(k != CaptureKind.WEBCAM);
+            monitorBox.setDisable(k != CaptureKind.SCREEN);
+            chooseFileBtn.setDisable(k != CaptureKind.FILE);
+            fileField.setDisable(k != CaptureKind.FILE);
+        }
+
+        private void startReceiving() {
+            stopReceiving();
+            receivedData = null;
+            dataArea.clear();
+            framesScanned = framesMissed = framesAccepted = 0;
+            updateCounters();
+
+            CaptureKind kind = sourceBox.getValue();
+            String arg;
+            switch (kind) {
+                case WEBCAM -> arg = cameraBox.getValue();
+                case SCREEN -> arg = String.valueOf(monitorBox.getValue());
+                case FILE -> {
+                    arg = fileField.getText().trim();
+                    if (arg.isEmpty()) { alert("No file", "Choose a .gif file first."); return; }
+                }
+                default -> arg = null;
+            }
+
+            try {
+                receiver = new VqrReceiver(Scheme.FAST);
+                capture = VqrCapture.open(kind, arg, 0, 0);
+            } catch (VqrException ex) {
+                closeQuietly();
+                alert("Open failed", kind + " source could not be opened:\n" + ex.getMessage());
+                return;
+            }
+
+            running.set(true);
+            statusLabel.setText("polling: " + capture.description());
+            worker = Executors.newSingleThreadExecutor(r -> new Thread(r, "vqr-receive"));
+            final long pollMs = kind == CaptureKind.CLIPBOARD ? 250 : (kind == CaptureKind.FILE ? 100 : 33);
+            worker.submit(() -> pollLoop(capture, receiver, pollMs));
+        }
+
+        /** Background thread: capture + decode only; UI updates via Platform.runLater. */
+        private void pollLoop(VqrCapture cap, VqrReceiver rx, long pollMs) {
+            while (running.get()) {
+                try {
+                    GrayFrame frame = cap.nextGray();
+                    if (frame == null) {          // normal: nothing new right now
+                        sleep(pollMs);
+                        continue;
+                    }
+                    framesScanned++;
+                    PushResult r;
+                    try {
+                        r = rx.pushGray(frame.width(), frame.height(), frame.pixels());
+                    } catch (VqrException ex) {    // e.g. transient decode hiccup
+                        statusLabel.setText("decode error: " + ex.getMessage());
+                        sleep(pollMs);
+                        continue;
+                    }
+                    switch (r) {
+                        case SKIPPED -> framesMissed++;
+                        case ACCEPTED -> framesAccepted++;
+                        case COMPLETE -> {
+                            framesAccepted++;
+                            byte[] data = rx.takeData();
+                            final float prog = 1f;
+                            Platform.runLater(() -> onComplete(data, prog));
+                        }
+                    }
+                    // Throttled UI update (one marshal per frame is fine at these rates).
+                    if (framesScanned % 5 == 0) {
+                        final GrayFrame g = frame;
+                        Platform.runLater(() -> previewView.setImage(grayToImage(g)));
+                    }
+                    final float p = Math.min(1f, rx.progress());
+                    final long rc = rx.receivedChunks();
+                    final long tc = rx.totalChunks();
+                    Platform.runLater(() -> {
+                        progressBar.setProgress(p);
+                        progressLabel.setText(String.format("progress %.1f%%", p * 100));
+                        counterLabel.setText(String.format(
+                                "frames: %d scanned · %d accepted · %d missed    chunks: %d / %d",
+                                framesScanned, framesAccepted, framesMissed, rc, tc));
+                    });
+                } catch (VqrException ex) {
+                    // capture error (device lost etc.) — report but keep polling.
+                    Platform.runLater(() -> statusLabel.setText("capture error: " + ex.getMessage()));
+                    sleep(pollMs);
+                }
+            }
+        }
+
+        private void onComplete(byte[] data, float prog) {
+            progressBar.setProgress(prog);
+            progressLabel.setText(String.format("progress %.1f%%", prog * 100));
+            if (data == null) return;
+            receivedData = data;
+            doneLabel.setText("COMPLETE — " + data.length + " bytes received");
+            String preview = new String(data, StandardCharsets.UTF_8);
+            dataArea.setText(preview.length() > 4000
+                    ? preview.substring(0, 4000) + "\n… (truncated, full data in Save)"
+                    : preview);
+            statusLabel.setText("transfer complete — press Reset to start a new one");
+        }
+
+        private void stopReceiving() {
+            running.set(false);
+            if (worker != null) { worker.shutdownNow(); worker = null; }
+            closeQuietly();
+            statusLabel.setText("stopped");
+        }
+
+        private void closeQuietly() {
+            if (capture != null) { try { capture.close(); } catch (Exception ignored) {} capture = null; }
+            if (receiver != null) { try { receiver.close(); } catch (Exception ignored) {} receiver = null; }
+        }
+
+        private void updateCounters() {
+            counterLabel.setText(String.format(
+                    "frames: %d scanned · %d accepted · %d missed    chunks: 0 / 0",
+                    framesScanned, framesAccepted, framesMissed));
+        }
+
+        void shutdown() { stopReceiving(); }
+
+        void setVisible(boolean v) { pane.setVisible(v); }
+        void setManaged(boolean m) { pane.setManaged(m); }
+
+        BorderPane getRoot() { return pane; }
+    }
+
+    // =======================================================================
+    // shared helpers
+    // =======================================================================
+
+    /** Converts a grayscale frame to a JavaFX image (call on the FX thread). */
+    private static WritableImage grayToImage(GrayFrame f) {
+        WritableImage img = new WritableImage(f.width(), f.height());
+        PixelWriter pw = img.getPixelWriter();
+        for (int y = 0; y < f.height(); y++) {
+            int row = y * f.width();
+            for (int x = 0; x < f.width(); x++) {
+                int v = f.pixels()[row + x] & 0xFF;
+                pw.setColor(x, y, Color.rgb(v, v, v));
+            }
+        }
+        return img;
+    }
+
+    /** Wraps a control with its caption in an HBox. */
+    private static HBox labeled(String text, javafx.scene.Node control) {
+        HBox box = new HBox(4, new Label(text), control);
+        box.setAlignment(Pos.CENTER_LEFT);
+        return box;
+    }
+
+    private static void sleep(long ms) {
+        try { Thread.sleep(ms); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+    }
+
+    private static void alert(String title, String msg) {
+        Alert a = new Alert(Alert.AlertType.ERROR, msg, ButtonType.OK);
+        a.setTitle(title);
+        a.setHeaderText(null);
+        a.showAndWait();
+    }
+
+    private static int parseInt(String s, int dflt) {
+        try { return Integer.parseInt(s.trim()); } catch (Exception e) { return dflt; }
+    }
+
+    private static float parseFloat(String s, float dflt) {
+        try { return Float.parseFloat(s.trim()); } catch (Exception e) { return dflt; }
+    }
+}

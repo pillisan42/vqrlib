@@ -1,0 +1,176 @@
+/// High-level receiver: QR frames / images → reassembled payload.
+library;
+
+import 'dart:ffi';
+import 'dart:typed_data';
+
+import 'package:ffi/ffi.dart';
+
+import 'buffers.dart';
+import 'encode_config.dart';
+import 'errors.dart';
+import 'generated/vqr_bindings.g.dart' as gen;
+import 'native_lib.dart';
+
+/// Reassembles a transfer from QR frames pushed into it.
+///
+/// Frames may arrive in any order, more than once, or not at all — the fountain
+/// code sorts that out. Push whatever you have as often as you have it:
+///
+/// ```dart
+/// final rx = VqrReceiver(scheme: Scheme.fast);
+/// for (final frame in sender.wireFrames) {
+///   final result = rx.pushWire(frame);
+///   if (result == PushResult.complete) break;
+/// }
+/// final payload = rx.takeData()!;
+/// rx.dispose();
+/// ```
+///
+/// **Ownership:** single-isolate, single-threaded. Dispose exactly once; using a
+/// disposed receiver throws [VqrDisposedException] instead of crashing.
+class VqrReceiver {
+  /// Creates a receiver for [scheme] (must match the sender's scheme).
+  ///
+  /// Throws [VqrException] if the native receiver could not be created.
+  VqrReceiver({Scheme scheme = Scheme.fast, VqrLib? lib})
+      : _ffi = (lib ?? VqrLib.instance).ffi {
+    _scheme = scheme;
+    clearNativeError(_ffi);
+    final handle = _ffi.vqr_receiver_new(scheme.code);
+    if (handle == nullptr) {
+      throw VqrException('Could not create the receiver.',
+          nativeMessage: lastNativeError(_ffi), operation: 'VqrReceiver.new');
+    }
+    _handle = handle;
+  }
+
+  final gen.VqrNative _ffi;
+  Pointer<gen.VqrReceiver>? _handle;
+
+  /// The scheme this receiver decodes.
+  Scheme get scheme => _scheme;
+  Scheme _scheme = Scheme.fast;
+
+  /// `true` once [dispose] has run.
+  bool get isDisposed => _handle == null;
+
+  Pointer<gen.VqrReceiver> _ref([String? op]) {
+    final h = _handle;
+    if (h == null) throw VqrDisposedException('VqrReceiver', op);
+    return h;
+  }
+
+  PushResult _push(int code, String op) {
+    if (code == PushResult.error.code) {
+      throw VqrException('$op failed.',
+          nativeMessage: lastNativeError(_ffi), operation: op);
+    }
+    return PushResult.fromCode(code);
+  }
+
+  /// Feeds already-extracted protocol bytes (see `VqrSender.wireFrame`).
+  PushResult pushWire(List<int> frame) {
+    final bytes = Uint8List.fromList(frame);
+    final code = withNativeBytes(
+        bytes, (ptr) => _ffi.vqr_receiver_push_wire(_ref('pushWire'), ptr, bytes.length));
+    return _push(code, 'VqrReceiver.pushWire');
+  }
+
+  /// Scans an 8-bit grayscale image ([width] x [height], row-major) for a QR
+  /// code and feeds it.
+  PushResult pushGray(int width, int height, Uint8List pixels) {
+    final bytes = Uint8List.fromList(pixels);
+    final code = withNativeBytes(bytes,
+        (ptr) => _ffi.vqr_receiver_push_gray(
+            _ref('pushGray'), width, height, ptr, bytes.length));
+    return _push(code, 'VqrReceiver.pushGray');
+  }
+
+  /// Scans an RGBA8888 image ([width] x [height]) for a QR code and feeds it.
+  PushResult pushRgba(int width, int height, Uint8List pixels) {
+    final bytes = Uint8List.fromList(pixels);
+    final code = withNativeBytes(bytes,
+        (ptr) => _ffi.vqr_receiver_push_rgba(
+            _ref('pushRgba'), width, height, ptr, bytes.length));
+    return _push(code, 'VqrReceiver.pushRgba');
+  }
+
+  /// Scans an in-memory PNG/JPEG for a QR code and feeds it.
+  PushResult pushPng(Uint8List bytes) {
+    final data = Uint8List.fromList(bytes);
+    final code = withNativeBytes(
+        data, (ptr) => _ffi.vqr_receiver_push_png(_ref('pushPng'), ptr, data.length));
+    return _push(code, 'VqrReceiver.pushPng');
+  }
+
+  /// Whether the payload has been fully reassembled.
+  bool get isComplete =>
+      _ffi.vqr_receiver_is_complete(_ref('isComplete')) != 0;
+
+  /// Reassembly progress in `0.0 ..= 1.0` (`0.0` when nothing is known yet).
+  double get progress {
+    final v = _ffi.vqr_receiver_progress(_ref('progress'));
+    if (v < 0) return 0.0;
+    return v > 1.0 ? 1.0 : v;
+  }
+
+  /// Total source blocks, once known (`-1` while unknown).
+  int get totalChunks => _ffi.vqr_receiver_total_chunks(_ref('totalChunks'));
+
+  /// Source blocks recovered so far (`-1` on error).
+  int get receivedChunks =>
+      _ffi.vqr_receiver_received_chunks(_ref('receivedChunks'));
+
+  /// Frames offered that contained no readable QR code.
+  int get missedFrames =>
+      _ffi.vqr_receiver_missed_frames(_ref('missedFrames'));
+
+  /// QR frames that belonged to something other than a vqrlib transfer.
+  int get foreignFrames =>
+      _ffi.vqr_receiver_foreign_frames(_ref('foreignFrames'));
+
+  /// The last error message reported by the native library on this thread, or
+  /// `null` when there is none.
+  String? get lastError => lastNativeError(_ffi);
+
+  /// Takes the completed payload out of the receiver.
+  ///
+  /// Returns `null` when the transfer is not complete yet (this is *not* an
+  /// error — keep pushing frames).
+  Uint8List? takeData() {
+    if (!isComplete) return null;
+    final out = calloc<Size>(1);
+    try {
+      final bytes =
+          takeBytes(_ffi, _ffi.vqr_receiver_take_data(_ref('takeData'), out), out.value);
+      return bytes;
+    } finally {
+      calloc.free(out);
+      // `take_data` sets a "not complete" error when it has nothing; clear it so
+      // it does not pollute later error reads.
+      clearNativeError(_ffi);
+    }
+  }
+
+  /// Clears all state so this receiver can take a brand-new transfer.
+  void reset() {
+    _ffi.vqr_receiver_reset(_ref('reset'));
+    clearNativeError(_ffi);
+  }
+
+  /// Releases the native receiver. Idempotent.
+  void dispose() {
+    final h = _handle;
+    if (h != null) {
+      _handle = null;
+      _ffi.vqr_receiver_free(h);
+    }
+  }
+
+  @override
+  String toString() => 'VqrReceiver(scheme: ${_scheme.wireName}, '
+      'progress: ${(progress * 100).toStringAsFixed(0)}%, '
+      'chunks: ${receivedChunks < 0 ? "?" : receivedChunks}/'
+      '${totalChunks < 0 ? "?" : totalChunks})';
+}

@@ -1,0 +1,128 @@
+// ---------------------------------------------------------------------------
+// vqrlib Android demo — PURE JAVA (no Kotlin, no Jetpack Compose).
+//
+//   * Java 17 source/target, XML layouts, Material Components (Java library)
+//   * CameraX for the receive path (YUV_420_888 -> Y plane -> pushGray)
+//   * Native libvqrlib_jni.so copied verbatim from the Rust workspace
+// ---------------------------------------------------------------------------
+plugins {
+    id 'com.android.application'
+}
+
+// Where the Rust workspace drops its Android artifacts.
+def coreTarget = new File(rootProject.projectDir.parentFile, 'core/target')
+
+def abiSpecs = [
+        [target: 'aarch64-linux-android',     abi: 'arm64-v8a'],
+        [target: 'armv7-linux-androideabi',   abi: 'armeabi-v7a'],
+]
+
+// ---------------------------------------------------------------------------
+// copyNativeLibs — copies libvqrlib_jni.so from the Rust workspace into
+// app/src/main/jniLibs/<abi>/. Byte-for-byte copy: the artifacts are already
+// built with 16 KB ELF page alignment and must NOT be re-aligned or re-packed.
+//
+// A missing artifact is a warning, not an error, so the app still compiles while
+// a Rust build is pending — but the APK will not contain that ABI and
+// System.loadLibrary("vqrlib_jni") will fail on such a device.
+// ---------------------------------------------------------------------------
+tasks.register('copyNativeLibs') {
+    group = 'native'
+    description = 'Copies libvqrlib_jni.so from the Rust workspace into src/main/jniLibs/<abi>/'
+
+    abiSpecs.each { spec ->
+        def src = new File(new File(new File(coreTarget, spec.target), 'release'), 'libvqrlib_jni.so')
+        inputs.file(src)
+        outputs.dir(new File(new File(new File(projectDir, 'src/main/jniLibs'), spec.abi), '.'))
+    }
+
+    doLast {
+        abiSpecs.each { spec ->
+            def src = new File(new File(new File(coreTarget, spec.target), 'release'), 'libvqrlib_jni.so')
+            def dstDir = new File(new File(projectDir, 'src/main/jniLibs'), spec.abi)
+            if (src.exists()) {
+                dstDir.mkdirs()
+                copy { from(src); into(dstDir) }
+                logger.lifecycle("copyNativeLibs: ${spec.abi} <- ${src} (${src.length()} bytes)")
+            } else {
+                logger.warn("copyNativeLibs: MISSING ${src} — APK will build but " +
+                        "libvqrlib_jni.so is NOT packaged for ${spec.abi}.")
+            }
+        }
+    }
+}
+
+// Keep the pure-Java guarantee and the native libs fresh on every build.
+tasks.named('preBuild') {
+    dependsOn ':assertNoKotlin', 'copyNativeLibs'
+}
+
+android {
+    namespace 'org.vqrlib.androidjavademo'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'org.vqrlib.androidjavademo'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '0.1.0'
+
+        // Only ship the ABIs the Rust workspace actually builds.
+        ndk {
+            abiFilters 'arm64-v8a', 'armeabi-v7a'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            shrinkResources false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    packaging {
+        jniLibs {
+            // 16 KB page size: keep the .so uncompressed + page-aligned in the APK.
+            useLegacyPackaging = false
+        }
+    }
+
+    buildFeatures {
+        viewBinding false
+        dataBinding false
+        compose false
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+
+    testOptions {
+        unitTests.returnDefaultValues = true
+    }
+}
+
+dependencies {
+    // Java-only UI stack. NOTE: androidx.core:core-ktx is deliberately NOT used —
+    // nothing in this app needs Kotlin extensions.
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
+    implementation 'com.google.android.material:material:1.10.0'
+
+    // CameraX (receive path)
+    def camerax = '1.4.0'
+    implementation "androidx.camera:camera-core:${camerax}"
+    implementation "androidx.camera:camera-camera2:${camerax}"
+    implementation "androidx.camera:camera-lifecycle:${camerax}"
+    implementation "androidx.camera:camera-view:${camerax}"
+
+    // Host-side unit tests for the Y-plane stride math.
+    testImplementation 'junit:junit:4.13.2'
+}

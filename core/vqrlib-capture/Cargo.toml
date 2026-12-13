@@ -1,0 +1,31 @@
+[package]
+name = "vqrlib-capture"
+description = "Desktop frame sources (webcam, screen, clipboard, file) for vqrlib receive mode."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["webcam", "screen", "clipboard", "file"]
+# Webcam via nokhwa (MSMF on Windows, AVFoundation on macOS, V4L2 on Linux).
+webcam = ["dep:nokhwa"]
+# Whole-monitor grab via xcap.
+screen = ["dep:xcap"]
+# System clipboard image via arboard.
+clipboard = ["dep:arboard"]
+# GIF / PNG / JPEG file and image-sequence playback.
+file = []
+
+[dependencies]
+vqrlib-core = { path = "../vqrlib-core" }
+image = { workspace = true }
+txqr = { workspace = true }
+nokhwa = { workspace = true, optional = true }
+xcap = { workspace = true, optional = true }
+arboard = { workspace = true, optional = true }
+
+[lib]
+name = "vqrlib_capture"
+crate-type = ["lib"]

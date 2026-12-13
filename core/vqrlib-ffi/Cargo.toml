@@ -1,0 +1,25 @@
+[package]
+name = "vqrlib-ffi"
+description = "C ABI cdylib for vqrlib, consumed by Dart/Flutter via dart:ffi."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["capture"]
+# Desktop frame sources (webcam / screen / clipboard / file).
+# Turn OFF for Android: there the camera lives in Kotlin/Dart and frames are pushed
+# in with vqr_receiver_push_gray.
+capture = ["dep:vqrlib-capture"]
+
+[dependencies]
+vqrlib-core = { path = "../vqrlib-core" }
+txqr = { workspace = true }
+vqrlib-capture = { path = "../vqrlib-capture", optional = true }
+libc = "0.2"
+
+[lib]
+name = "vqrlib_ffi"
+crate-type = ["cdylib", "staticlib"]

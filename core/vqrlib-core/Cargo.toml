@@ -1,0 +1,23 @@
+[package]
+name = "vqrlib-core"
+description = "Device-to-device data transfer over animated QR codes. Safe Rust API over the txqr fountain-code protocol."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["compress"]
+# Deflate-compress the payload before framing (Scheme::Fast only).
+compress = ["txqr/compress"]
+
+[dependencies]
+# QR rendering + recognition + GIF assembly are always on: the library is
+# useless without them. Only compression is optional.
+txqr = { workspace = true, default-features = false, features = ["qr"] }
+image = { workspace = true }
+
+[lib]
+name = "vqrlib_core"
+crate-type = ["lib"]

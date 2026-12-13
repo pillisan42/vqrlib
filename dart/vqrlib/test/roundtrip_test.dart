@@ -1,0 +1,302 @@
+/// Real round-trip tests against the built Rust cdylib.
+///
+/// These exercise the actual native library (no mocks): payload -> sender ->
+/// QR/wire frames -> receiver -> payload.
+library;
+
+import 'dart:convert';
+import 'dart:ffi';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:ffi/ffi.dart';
+
+import 'package:test/test.dart';
+import 'package:vqrlib/vqrlib.dart';
+
+import 'helpers.dart';
+
+void main() {
+  setUpAll(() {
+    final lib = loadLib();
+    print('native library: ${lib.libraryPath}');
+    print('native version: ${lib.version}');
+    print('capture compiled in: ${lib.captureCompiledIn}');
+  });
+
+  group('library', () {
+    test('reports a version', () {
+      expect(loadLib().version, isNotEmpty);
+    });
+
+    test('scheme names come from the native library', () {
+      final ffi = loadLib().ffi;
+      expect(ffi.vqr_scheme_name(0).cast<Utf8>().toDartString(), 'fast');
+      expect(ffi.vqr_scheme_name(1).cast<Utf8>().toDartString(), 'compat');
+    });
+
+    test('encode-config defaults come from the native library', () {
+      final cfg = withEncodeConfigStruct((p) {
+        loadLib().ffi.vqr_encode_config_default(p);
+        return EncodeConfig.fromNativeStruct(p.ref);
+      });
+      expect(cfg.chunkLen, greaterThan(0));
+      expect(cfg.fps, greaterThan(0));
+      expect(cfg.scale, greaterThan(0));
+      expect(cfg.quietZone, greaterThanOrEqualTo(0));
+    });
+  });
+
+  group('wire round trip', () {
+    test('string payload -> sender -> pushWire -> identical payload', () {
+      final text = 'Hello vqrlib! The quick brown fox jumps over the lazy dog. '
+          '0123456789 éüáö 日本語テスト';
+      final payload = utf8.encode(text);
+      final sender = VqrSender(payload,
+          config: const EncodeConfig(chunkLen: 48, fps: 12));
+
+      expect(sender.payloadLen, payload.length);
+      expect(sender.frameCount, greaterThan(0));
+      expect(sender.loopDuration.inMilliseconds, greaterThan(0));
+
+      final rx = VqrReceiver(scheme: Scheme.fast);
+      PushResult last = PushResult.skipped;
+      for (final frame in sender.wireFrames) {
+        last = rx.pushWire(frame);
+      }
+      expect(last, PushResult.complete);
+      expect(rx.isComplete, isTrue);
+      expect(rx.progress, 1.0);
+
+      final out = rx.takeData();
+      expect(out, isNotNull);
+      expect(utf8.decode(out!), text);
+
+      sender.dispose();
+      rx.dispose();
+    });
+
+    test('binary payload round trips byte-for-byte', () {
+      final payload = pseudoPayload(2048);
+      final sender = VqrSender(payload,
+          config: const EncodeConfig(chunkLen: 96, redundancy: 0.8));
+      final rx = VqrReceiver();
+      for (final f in sender.wireFrames) {
+        rx.pushWire(f);
+      }
+      expect(rx.takeData(), equals(payload));
+      sender.dispose();
+      rx.dispose();
+    });
+
+    test('duplicate wire frames do not break reassembly', () {
+      final payload = utf8.encode('duplicate frames should be harmless');
+      final sender = VqrSender(payload, config: const EncodeConfig(chunkLen: 16));
+      final rx = VqrReceiver();
+      for (final f in sender.wireFrames) {
+        rx.pushWire(f);
+        rx.pushWire(f); // push twice
+      }
+      expect(utf8.decode(rx.takeData()!), 'duplicate frames should be harmless');
+      sender.dispose();
+      rx.dispose();
+    });
+
+    test('Scheme.compat round trip', () {
+      final text = 'compat scheme: txqr (Go) compatible wire format';
+      final payload = utf8.encode(text);
+      final sender = VqrSender(payload,
+          config: const EncodeConfig(
+              scheme: Scheme.compat, chunkLen: 40, ecLevel: EcLevel.medium));
+      final rx = VqrReceiver(scheme: Scheme.compat);
+      PushResult last = PushResult.skipped;
+      for (final f in sender.wireFrames) {
+        last = rx.pushWire(f);
+      }
+      expect(last, PushResult.complete);
+      expect(utf8.decode(rx.takeData()!), text);
+      sender.dispose();
+      rx.dispose();
+    });
+
+    test('compat frames are NOT accepted by a fast receiver', () {
+      final sender = VqrSender(utf8.encode('cross-scheme must not complete'),
+          config: const EncodeConfig(scheme: Scheme.compat, chunkLen: 40));
+      final rx = VqrReceiver(scheme: Scheme.fast);
+      var threw = false;
+      try {
+        for (final f in sender.wireFrames) {
+          rx.pushWire(f);
+        }
+      } on VqrException catch (_) {
+        // The native core rejects foreign wire bytes with a CRC error; that is
+        // surfaced as a VqrException (PushResult.error) rather than silently.
+        threw = true;
+      }
+      expect(rx.isComplete, isFalse);
+      expect(threw || rx.missedFrames > 0 || rx.foreignFrames > 0, isTrue);
+      sender.dispose();
+      rx.dispose();
+    });
+  });
+
+  group('image round trips', () {
+    test('renderPng -> pushPng round trip', () {
+      final payload = utf8.encode('PNG render -> PNG scan round trip');
+      final sender = VqrSender(payload,
+          config: const EncodeConfig(chunkLen: 40, scale: 8));
+      final rx = VqrReceiver();
+      PushResult last = PushResult.skipped;
+      for (var i = 0; i < sender.frameCount; i++) {
+        final png = sender.renderPng(i);
+        expect(png.sublist(1, 4), equals([0x50, 0x4E, 0x47])); // "PNG"
+        last = rx.pushPng(png);
+      }
+      expect(last, PushResult.complete);
+      expect(utf8.decode(rx.takeData()!), 'PNG render -> PNG scan round trip');
+      sender.dispose();
+      rx.dispose();
+    });
+
+    test('renderRgba -> pushRgba round trip', () {
+      final payload = utf8.encode('RGBA render -> RGBA scan round trip');
+      final sender = VqrSender(payload, config: const EncodeConfig(chunkLen: 40));
+      final rx = VqrReceiver();
+      PushResult last = PushResult.skipped;
+      for (var i = 0; i < sender.frameCount; i++) {
+        final img = sender.renderRgba(i);
+        expect(img.bytes.length, img.width * img.height * 4);
+        last = rx.pushRgba(img.width, img.height, img.bytes);
+      }
+      expect(last, PushResult.complete);
+      expect(utf8.decode(rx.takeData()!), 'RGBA render -> RGBA scan round trip');
+      sender.dispose();
+      rx.dispose();
+    });
+
+    test('renderGray -> pushGray round trip', () {
+      final payload = utf8.encode('grayscale render -> grayscale scan');
+      final sender = VqrSender(payload, config: const EncodeConfig(chunkLen: 40));
+      final rx = VqrReceiver();
+      PushResult last = PushResult.skipped;
+      for (var i = 0; i < sender.frameCount; i++) {
+        final img = sender.renderGray(i);
+        expect(img.bytes.length, img.width * img.height);
+        last = rx.pushGray(img.width, img.height, img.bytes);
+      }
+      expect(last, PushResult.complete);
+      expect(utf8.decode(rx.takeData()!), 'grayscale render -> grayscale scan');
+      sender.dispose();
+      rx.dispose();
+    });
+
+    test('a frame with no QR code is SKIPPED, not an error', () {
+      final rx = VqrReceiver();
+      final blank = Uint8List(64 * 64)..fillRange(0, 64 * 64, 255);
+      expect(rx.pushGray(64, 64, blank), PushResult.skipped);
+      expect(rx.missedFrames, greaterThanOrEqualTo(1));
+      rx.dispose();
+    });
+  });
+
+  group('frame loss tolerance', () {
+    test('skipping frames still completes with high redundancy', () {
+      final payload = pseudoPayload(600);
+      final sender = VqrSender(payload,
+          config: const EncodeConfig(chunkLen: 40, redundancy: 3.0));
+      final total = sender.frameCount;
+      expect(total, greaterThan(20));
+
+      final rx = VqrReceiver();
+      var pushed = 0;
+      for (var i = 0; i < total; i++) {
+        if (i % 4 == 3) continue; // drop 25% of the frames
+        rx.pushWire(sender.wireFrame(i));
+        pushed++;
+      }
+      expect(rx.isComplete, isTrue,
+          reason: 'completed from $pushed/$total frames');
+      expect(rx.takeData(), equals(payload));
+      sender.dispose();
+      rx.dispose();
+    });
+
+    test('out-of-order frames still complete', () {
+      final payload = pseudoPayload(400, 42);
+      final sender = VqrSender(payload,
+          config: const EncodeConfig(chunkLen: 40, redundancy: 2.0));
+      final frames = sender.wireFrames.reversed.toList(); // reverse order
+      final rx = VqrReceiver();
+      for (final f in frames) {
+        rx.pushWire(f);
+      }
+      expect(rx.isComplete, isTrue);
+      expect(rx.takeData(), equals(payload));
+      sender.dispose();
+      rx.dispose();
+    });
+  });
+
+  group('gif one-shot', () {
+    test('VqrLib.encodeGif -> file -> VqrLib.decodeGifFile', () {
+      final text = 'one-shot GIF encode/decode round trip ✓';
+      final payload = utf8.encode(text);
+      final gif = VqrLib.encodeGif(payload,
+          config: const EncodeConfig(chunkLen: 40, fps: 10, scale: 6));
+      expect(gif, isNotEmpty);
+      // GIF magic
+      expect(latin1.decode(gif.sublist(0, 3)), 'GIF');
+
+      final dir = tempDir('gif');
+      final file = File('${dir.path}/transfer.gif')..writeAsBytesSync(gif);
+      final out = VqrLib.decodeGifFile(file.path, scheme: Scheme.fast);
+      expect(utf8.decode(out), text);
+      dir.deleteSync(recursive: true);
+    });
+
+    test('decodeGifFile throws for a file with no transfer', () {
+      final dir = tempDir('gifbad');
+      final file = File('${dir.path}/blank.gif')
+        ..writeAsBytesSync(VqrLib.encodeGif(utf8.encode('x'),
+            config: const EncodeConfig(chunkLen: 40)));
+      expect(
+          () => VqrLib.decodeGifFile(file.path, scheme: Scheme.compat),
+          throwsA(isA<VqrException>()));
+      dir.deleteSync(recursive: true);
+    });
+
+    test('encodeGif rejects an empty payload', () {
+      expect(() => VqrLib.encodeGif(const <int>[]),
+          throwsA(isA<VqrException>()));
+    });
+  });
+
+  group('receiver state', () {
+    test('progress and chunk counters advance', () {
+      final payload = pseudoPayload(400);
+      final sender = VqrSender(payload,
+          config: const EncodeConfig(chunkLen: 40, redundancy: 1.0));
+      final rx = VqrReceiver();
+      expect(rx.progress, 0.0);
+      expect(rx.takeData(), isNull); // not complete yet -> null, not a throw
+
+      var pushed = 0;
+      for (final f in sender.wireFrames) {
+        rx.pushWire(f);
+        pushed++;
+        if (rx.isComplete) break;
+      }
+      expect(pushed, greaterThan(0));
+      expect(rx.totalChunks, greaterThan(0));
+      expect(rx.receivedChunks, greaterThan(0));
+      expect(rx.progress, closeTo(1.0, 0.001));
+
+      // reset clears everything for a new transfer.
+      rx.reset();
+      expect(rx.isComplete, isFalse);
+      expect(rx.takeData(), isNull);
+      sender.dispose();
+      rx.dispose();
+    });
+  });
+}

@@ -1,0 +1,170 @@
+/*
+ * demo.css — project-specific polish for the vqrlib JavaFX demo, layered on top
+ * of the AtlantaFX user-agent theme (Primer Light by default).
+ *
+ * Every color here is a *looked-up color* defined on .root by the active
+ * AtlantaFX theme (-color-bg-*, -color-fg-*, -color-border-*, -color-accent-*,
+ * -color-success-fg, -color-warning-fg, -color-danger-fg). That makes this one
+ * file correct for all seven themes, light and dark, with no per-theme variants —
+ * switching the theme at runtime re-resolves them automatically.
+ *
+ * The single exception is .qr-stage, which is deliberately hard-white: a QR code
+ * needs a white quiet zone to stay scannable, in dark themes too.
+ */
+
+.app-root {
+  -fx-background-color: -color-bg-default;
+}
+
+.app-header {
+  -fx-background-color: -color-bg-inset;
+}
+
+/* ---------- cards ------------------------------------------------------- */
+
+.card-title {
+  -fx-font-size: 1.02em;
+  -fx-font-weight: bold;
+  -fx-text-fill: -color-fg-default;
+}
+
+.card-subtitle {
+  -fx-font-size: 0.86em;
+  -fx-text-fill: -color-fg-muted;
+  -fx-wrap-text: true;
+}
+
+/* ---------- forms ------------------------------------------------------- */
+
+.field-caption {
+  -fx-font-size: 0.86em;
+  -fx-font-weight: bold;
+  -fx-text-fill: -color-fg-muted;
+}
+
+.hint {
+  -fx-font-size: 0.85em;
+  -fx-text-fill: -color-fg-subtle;
+  -fx-wrap-text: true;
+}
+
+.mono,
+.mono .content,
+.mono .text {
+  -fx-font-family: "Consolas", "Cascadia Mono", "DejaVu Sans Mono", monospace;
+  -fx-font-size: 0.95em;
+}
+
+/* ---------- stat row ---------------------------------------------------- */
+
+.stat-tile {
+  -fx-background-color: -color-bg-subtle;
+  -fx-background-radius: 6px;
+  -fx-border-color: -color-border-subtle;
+  -fx-border-radius: 6px;
+  -fx-border-width: 1px;
+  -fx-padding: 8px 10px 8px 10px;
+}
+
+.stat-caption {
+  -fx-font-size: 0.8em;
+  -fx-text-fill: -color-fg-muted;
+}
+
+.stat-value {
+  -fx-font-size: 1.3em;
+  -fx-font-weight: bold;
+}
+
+.stat-neutral { -fx-text-fill: -color-fg-emphasis; }
+.stat-muted   { -fx-text-fill: -color-fg-muted; }
+.stat-ok      { -fx-text-fill: -color-success-fg; }
+.stat-warn    { -fx-text-fill: -color-warning-fg; }
+.stat-danger  { -fx-text-fill: -color-danger-fg; }
+
+/* ---------- stages ------------------------------------------------------ */
+
+/* Hard white on purpose: QR quiet zone must stay white in every theme. */
+.qr-stage {
+  -fx-background-color: white;
+  -fx-background-radius: 8px;
+  -fx-border-color: -color-border-default;
+  -fx-border-radius: 8px;
+  -fx-border-width: 1px;
+  -fx-padding: 16px;
+}
+
+.preview-stage {
+  -fx-background-color: -color-bg-inset;
+  -fx-background-radius: 8px;
+  -fx-border-color: -color-border-default;
+  -fx-border-radius: 8px;
+  -fx-border-width: 1px;
+  -fx-padding: 12px;
+}
+
+.frame-label {
+  -fx-font-family: "Consolas", "Cascadia Mono", "DejaVu Sans Mono", monospace;
+  -fx-font-weight: bold;
+  -fx-text-fill: -color-accent-fg;
+}
+
+/* Small status dot next to the progress readout. */
+.state-dot {
+  -fx-min-width: 10px;
+  -fx-min-height: 10px;
+  -fx-max-width: 10px;
+  -fx-max-height: 10px;
+  -fx-background-radius: 50%;
+}
+
+/* ---------- received payload panel -------------------------------------- */
+
+.done-label {
+  -fx-font-size: 0.95em;
+  -fx-wrap-text: true;
+}
+
+/* ---------- theme picker ------------------------------------------------- */
+
+.theme-swatch {
+  -fx-background-radius: 4px;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Segmented Send/Receive switch.                                            */
+/* AtlantaFX 2.0.1 has no SegmentedControl, so this reproduces the look from */
+/* plain ToggleButtons. Only AtlantaFX looked-up colors are used, so it stays */
+/* correct across all seven themes (light and dark).                         */
+/* ------------------------------------------------------------------------ */
+.seg-group {
+    -fx-background-color: -color-bg-inset;
+    -fx-background-radius: 6;
+    -fx-border-color: -color-border-default;
+    -fx-border-radius: 6;
+    -fx-padding: 2;
+}
+
+.seg-btn {
+    -fx-background-color: transparent;
+    -fx-background-radius: 4;
+    -fx-text-fill: -color-fg-muted;
+    -fx-padding: 6 18 6 18;
+    -fx-cursor: hand;
+    -fx-font-weight: bold;
+}
+
+.seg-btn:hover {
+    -fx-background-color: -color-bg-subtle;
+    -fx-text-fill: -color-fg-default;
+}
+
+.seg-btn:selected {
+    -fx-background-color: -color-accent-emphasis;
+    -fx-text-fill: -color-fg-emphasis;
+}
+
+.seg-btn:selected:hover {
+    -fx-background-color: -color-accent-emphasis;
+    -fx-text-fill: -color-fg-emphasis;
+}

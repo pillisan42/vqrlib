@@ -1,0 +1,20 @@
+// Top-level settings. Groovy DSL only — this project contains no Kotlin at all
+// (no .kt sources, no .gradle.kts build scripts, no kotlin-android plugin).
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+rootProject.name = 'vqrlib-android-java'
+include ':app'

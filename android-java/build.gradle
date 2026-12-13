@@ -1,0 +1,50 @@
+// Top-level build file. Plugin versions are declared here and applied in :app.
+//
+// AGP / Gradle versions are the same ones proven to work in ../android
+// (AGP 8.5.2 + Gradle 8.9), but this project is 100% Groovy DSL + Java:
+// the `org.jetbrains.kotlin.android` plugin is deliberately NOT declared.
+plugins {
+    id 'com.android.application' version '8.5.2' apply false
+}
+
+// ---------------------------------------------------------------------------
+// Hard guard: this project must stay pure Java.
+//
+// `assertNoKotlin` runs before every build (wired in app/build.gradle) and
+// fails the build if it finds a Kotlin source file or a Kotlin Gradle plugin.
+// ---------------------------------------------------------------------------
+tasks.register('assertNoKotlin') {
+    group = 'verification'
+    description = 'Fails if any Kotlin source or Kotlin Gradle plugin is present in this project.'
+
+    doLast {
+        def offenders = []
+
+        // 1. Kotlin source files anywhere under the project (ignoring build output).
+        fileTree(rootDir) {
+            include '**/*.kt', '**/*.kts', '**/*.ktm'
+            exclude '**/build/**', '**/.gradle/**', '**/.git/**'
+        }.each { offenders << rootDir.toPath().relativize(it.toPath()).toString() + ' (Kotlin source)' }
+
+        // 2. Kotlin Gradle plugins applied anywhere in the build.
+        rootProject.allprojects.each { p ->
+            ['org.jetbrains.kotlin.android',
+             'org.jetbrains.kotlin.jvm',
+             'org.jetbrains.kotlin.kapt',
+             'kotlin-android',
+             'kotlin-android-extensions',
+             'kotlin-kapt'].each { id ->
+                if (p.pluginManager.hasPlugin(id)) {
+                    offenders << "${p.path} applies Kotlin plugin '${id}'"
+                }
+            }
+        }
+
+        if (!offenders.isEmpty()) {
+            throw new GradleException(
+                    'PURE-JAVA REQUIREMENT VIOLATED — Kotlin detected:\n  - ' +
+                    offenders.join('\n  - '))
+        }
+        logger.lifecycle("assertNoKotlin: OK — 0 Kotlin sources, 0 Kotlin plugins in ${rootDir.name}")
+    }
+}

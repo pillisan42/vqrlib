@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.VqrJavaDemo" parent="Theme.Material3.Light.NoActionBar">
+        <item name="colorPrimary">@color/brand</item>
+        <item name="android:windowBackground">@color/windowBg</item>
+    </style>
+
+    <color name="brand">#FF1B5E20</color>
+    <color name="windowBg">#FFF7F8F7</color>
+</resources>

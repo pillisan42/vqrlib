@@ -1,0 +1,46 @@
+[workspace]
+resolver = "2"
+members = [
+    "vqrlib-core",
+    "vqrlib-capture",
+    "vqrlib-ffi",
+    "vqrlib-jni",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "Apache-2.0"
+authors = ["vqrlib contributors"]
+repository = "https://github.com/divan/txqr"
+categories = ["network-programming", "encoding"]
+
+[workspace.dependencies]
+# The protocol engine. Pure Rust port of divan/txqr:
+#   Fast   = RaptorQ (RFC 6330), any k frames reconstruct
+#   Compat = byte-for-byte the original Go txqr reader
+txqr = { version = "0.2", default-features = false, features = ["qr", "compress"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
+
+# JNI glue
+jni = "0.22"
+
+# Desktop-only capture sources (see vqrlib-capture)
+nokhwa = { version = "0.10", default-features = false, features = ["input-native"] }
+xcap = "0.0"
+arboard = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+# NOTE: deliberately NOT `panic = "abort"`. The cdylib boundaries catch unwinds
+# and turn them into error codes; aborting would take the host JVM / Flutter engine
+# down with us.
+strip = "debuginfo"
+
+# cdylib consumers (Dart/Java) must never unwind into them, but keep a readable
+# backtrace for the desktop demos during development.
+[profile.dev]
+panic = "unwind"

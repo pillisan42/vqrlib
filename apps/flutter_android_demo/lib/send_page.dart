@@ -1,0 +1,394 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:file_picker/file_picker.dart';
+// Flutter 3.50 deprecates flutter/material.dart in favour of
+// package:material_ui (which the desktop demo already uses). Migrating this
+// app's widget layer is a separate change; until then the deprecation is
+// silenced per-import so `flutter analyze` stays clean.
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:vqrlib/vqrlib.dart';
+
+import 'src/send_worker.dart';
+
+class SendPage extends StatefulWidget {
+  const SendPage({super.key});
+
+  @override
+  State<SendPage> createState() => _SendPageState();
+}
+
+class _SendPageState extends State<SendPage> {
+  final TextEditingController _payloadCtrl =
+      TextEditingController(text: 'Hello from the vqrlib Flutter demo!');
+
+  Scheme _scheme = Scheme.fast;
+  int _chunkLen = 100;
+  double _redundancy = 0.5;
+  int _fps = 12;
+
+  /// Encoding + PNG pre-rendering happen on this worker isolate; the
+  /// `VqrSender` handle lives there and never in the widget.
+  final SendWorker _worker = SendWorker();
+  StreamSubscription<Map<String, Object?>>? _sub;
+
+  // File payload (takes precedence over the text field when set).
+  String? _fileLabel;
+  Uint8List? _fileBytes;
+
+  // Send session: the pre-rendered PNG frames delivered by the worker.
+  List<Uint8List> _pngs = const [];
+  Timer? _timer;
+  int _frame = 0;
+  int _frameCount = 0;
+  int _rendered = 0;
+  int _payloadLen = 0;
+  int _wireLen = 0;
+  int _loopMs = 0;
+  bool _preRendering = false;
+  String? _error;
+
+  bool get _running => _timer != null && _pngs.isNotEmpty;
+
+  @override
+  void initState() {
+    super.initState();
+    _sub = _worker.events.listen(_onWorkerEvent);
+  }
+
+  @override
+  void dispose() {
+    // No setState here: the element is defunct during dispose.
+    _timer?.cancel();
+    _timer = null;
+    _sub?.cancel();
+    _sub = null;
+    // Kills the worker isolate, which disposes the native sender.
+    unawaited(_worker.dispose());
+    _payloadCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickFile() async {
+    final result = await FilePicker.platform.pickFiles(
+      dialogTitle: 'Pick a file to send as payload',
+    );
+    if (result == null || result.files.isEmpty) return;
+    final f = result.files.single;
+    final path = f.path;
+    if (path == null) {
+      setState(() => _error = 'Selected file has no readable path.');
+      return;
+    }
+    final bytes = await File(path).readAsBytes();
+    if (!mounted) return;
+    setState(() {
+      _fileLabel = '${f.name} (${bytes.length} bytes)';
+      _fileBytes = bytes;
+      _error = null;
+    });
+  }
+
+  // -------------------------------------------------------- worker -> UI
+
+  void _onWorkerEvent(Map<String, Object?> e) {
+    if (!mounted) return;
+    switch (e['ev']) {
+      case SendEv.started:
+        setState(() {
+          _preRendering = true;
+          _frameCount = (e['frameCount'] as int?) ?? 0;
+          _loopMs = (e['loopDurationMs'] as int?) ?? 0;
+          _payloadLen = (e['payloadLen'] as int?) ?? 0;
+          _wireLen = (e['wirePayloadLen'] as int?) ?? 0;
+          _rendered = 0;
+          _error = null;
+        });
+        break;
+
+      case SendEv.frames:
+        final batch = (e['pngs'] as List).cast<Uint8List>();
+        final start = (e['startIndex'] as int?) ?? _pngs.length;
+        setState(() {
+          if (start >= _pngs.length) {
+            _pngs = [..._pngs, ...batch];
+          } else {
+            _pngs = [..._pngs]..insertAll(start, batch);
+          }
+          _rendered = _pngs.length;
+        });
+        break;
+
+      case SendEv.preRendered:
+        setState(() {
+          _preRendering = false;
+          _frame = 0;
+        });
+        _startTimer();
+        break;
+
+      case SendEv.stopped:
+        _stopTimer();
+        setState(() {
+          _pngs = const [];
+          _frame = 0;
+          _rendered = 0;
+          _frameCount = 0;
+          _preRendering = false;
+        });
+        break;
+
+      case SendEv.error:
+        _stopTimer();
+        setState(() {
+          _preRendering = false;
+          _pngs = const [];
+          _error = 'Failed to start: ${e['message']}';
+        });
+        break;
+    }
+  }
+
+  void _startTimer() {
+    _timer?.cancel();
+    final periodMs = (1000 ~/ _fps).clamp(20, 1000);
+    _timer = Timer.periodic(Duration(milliseconds: periodMs), (_) {
+      if (!mounted || _pngs.isEmpty) return;
+      setState(() => _frame = (_frame + 1) % _pngs.length);
+    });
+  }
+
+  void _stopTimer() {
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  Future<void> _start() async {
+    final payload =
+        _fileBytes ?? Uint8List.fromList(utf8.encode(_payloadCtrl.text.trim()));
+    if (payload.isEmpty) {
+      setState(() => _error = 'Payload is empty.');
+      return;
+    }
+    _stopTimer();
+    setState(() {
+      _error = null;
+      _preRendering = true;
+      _pngs = const [];
+      _rendered = 0;
+      _frameCount = 0;
+      _frame = 0;
+    });
+    try {
+      await _worker.ensureStarted();
+      // The encode + every PNG render happens on the worker isolate; the UI
+      // stays responsive and only blits the frames as they arrive.
+      _worker.start(
+        payload: payload,
+        config: EncodeConfig(
+          scheme: _scheme,
+          chunkLen: _chunkLen,
+          redundancy: _redundancy,
+          fps: _fps,
+        ),
+      );
+    } on Object catch (e) {
+      if (mounted) {
+        setState(() {
+          _preRendering = false;
+          _error = 'Failed to start: $e';
+        });
+      }
+    }
+  }
+
+  /// User-initiated stop (the Stop button). [dispose] does the same cleanup
+  /// without setState.
+  void _stop() {
+    _stopTimer();
+    _worker.stop();
+    if (mounted) {
+      setState(() {
+        _pngs = const [];
+        _frame = 0;
+        _rendered = 0;
+        _frameCount = 0;
+        _preRendering = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final hasFrames = _pngs.isNotEmpty;
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        TextField(
+          controller: _payloadCtrl,
+          enabled: !_running && !_preRendering,
+          maxLines: 3,
+          decoration: const InputDecoration(
+            labelText: 'Payload text',
+            border: OutlineInputBorder(),
+            helperText: 'Sent as UTF-8. A picked file replaces this.',
+          ),
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            FilledButton.tonalIcon(
+              onPressed: _running || _preRendering ? null : _pickFile,
+              icon: const Icon(Icons.attach_file),
+              label: const Text('Attach file…'),
+            ),
+            if (_fileLabel != null) ...[
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(_fileLabel!,
+                    style: Theme.of(context).textTheme.bodySmall,
+                    overflow: TextOverflow.ellipsis),
+              ),
+              IconButton(
+                onPressed: _running || _preRendering
+                    ? null
+                    : () => setState(() {
+                          _fileLabel = null;
+                          _fileBytes = null;
+                        }),
+                icon: const Icon(Icons.close),
+                tooltip: 'Clear file',
+              ),
+            ],
+          ],
+        ),
+        const SizedBox(height: 16),
+        Wrap(
+          spacing: 12,
+          runSpacing: 8,
+          children: [
+            DropdownButtonFormField<Scheme>(
+              initialValue: _scheme,
+              decoration: const InputDecoration(labelText: 'Scheme'),
+              items: const [
+                DropdownMenuItem(value: Scheme.fast, child: Text('fast (RaptorQ)')),
+                DropdownMenuItem(value: Scheme.compat, child: Text('compat (txqr)')),
+              ],
+              onChanged: _running || _preRendering
+                  ? null
+                  : (v) => setState(() => _scheme = v ?? Scheme.fast),
+            ),
+            SizedBox(
+              width: 120,
+              child: TextFormField(
+                initialValue: '$_chunkLen',
+                enabled: !_running && !_preRendering,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(labelText: 'Chunk len'),
+                onFieldSubmitted: (s) =>
+                    setState(() => _chunkLen = int.tryParse(s.trim()) ?? 100),
+              ),
+            ),
+          ],
+        ),
+        Slider(
+          value: _redundancy,
+          min: 0.0,
+          max: 2.0,
+          divisions: 20,
+          label: 'redundancy ${_redundancy.toStringAsFixed(1)}',
+          onChanged: _running || _preRendering ? null : (v) => setState(() => _redundancy = v),
+        ),
+        Slider(
+          value: _fps.toDouble(),
+          min: 2,
+          max: 30,
+          divisions: 28,
+          label: '$_fps fps',
+          onChanged: _running || _preRendering ? null : (v) => setState(() => _fps = v.round()),
+        ),
+        const SizedBox(height: 4),
+        Row(
+          children: [
+            FilledButton.icon(
+              onPressed: _running || _preRendering ? null : _start,
+              icon: const Icon(Icons.play_arrow),
+              label: Text(_preRendering ? 'Rendering…' : 'Start'),
+            ),
+            const SizedBox(width: 12),
+            OutlinedButton.icon(
+              onPressed: _running ? _stop : null,
+              icon: const Icon(Icons.stop),
+              label: const Text('Stop'),
+            ),
+          ],
+        ),
+        if (_preRendering) ...[
+          const SizedBox(height: 12),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              LinearProgressIndicator(
+                value: _frameCount > 0 ? _rendered / _frameCount : null,
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Rendering frames on a worker isolate — $_rendered / '
+                '${_frameCount > 0 ? _frameCount : "?"} PNGs',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
+          ),
+        ],
+        if (_error != null) ...[
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: Theme.of(context).colorScheme.errorContainer,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Text(
+              _error!,
+              style: TextStyle(
+                  color: Theme.of(context).colorScheme.onErrorContainer),
+            ),
+          ),
+        ],
+        if (hasFrames) ...[
+          const SizedBox(height: 16),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                children: [
+                  Text('Frame ${_frame + 1} / $_frameCount',
+                      style: Theme.of(context).textTheme.titleMedium,
+                      textAlign: TextAlign.center),
+                  const SizedBox(height: 4),
+                  Text(
+                    'loop ${(_loopMs / 1000).toStringAsFixed(2)} s · '
+                    '$_fps fps · payload $_payloadLen B → wire '
+                    '$_wireLen B',
+                    style: Theme.of(context).textTheme.bodySmall,
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 12),
+                  Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 360),
+                      child: Image.memory(_pngs[_frame], fit: BoxFit.contain),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}

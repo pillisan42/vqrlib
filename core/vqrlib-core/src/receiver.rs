@@ -1,0 +1,340 @@
+//! The receiving half: scan frames whenever you can catch them.
+
+use crate::config::{DecodeConfig, Scheme};
+use crate::error::{Error, Result};
+
+/// What happened when a frame was offered to the [`Receiver`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PushOutcome {
+    /// Nothing usable came out of this input: no QR code in the image, or a QR code
+    /// belonging to something other than a vqrlib transfer. Normal for most camera
+    /// frames — keep pushing.
+    Skipped,
+    /// A frame was read and ingested, but the transfer is not finished yet.
+    Accepted,
+    /// The transfer just completed. The payload is available via [`Receiver::data`].
+    Complete,
+}
+
+impl PushOutcome {
+    /// `true` for [`PushOutcome::Complete`].
+    pub fn is_complete(&self) -> bool {
+        matches!(self, PushOutcome::Complete)
+    }
+
+    /// Numeric code for the FFI boundary: `0` nothing usable, `1` accepted, `2` complete.
+    pub fn to_code(self) -> i32 {
+        match self {
+            PushOutcome::Skipped => 0,
+            PushOutcome::Accepted => 1,
+            PushOutcome::Complete => 2,
+        }
+    }
+}
+
+/// Rebuilds a payload from QR frames caught in any order, with losses.
+///
+/// Feed it whatever your camera, screen grab, clipboard or file happens to produce.
+/// Duplicate frames are ignored, out-of-order frames are fine, and frames from a
+/// different transfer are rejected with [`Error::ParamsChanged`] rather than
+/// silently corrupting the result.
+///
+/// ```
+/// use vqrlib_core::{DecodeConfig, PushOutcome, Receiver, Sender, EncodeConfig};
+///
+/// let data = b"receive me".to_vec();
+/// let sender = Sender::new(data.clone(), EncodeConfig::default())?;
+///
+/// let mut rx = Receiver::new(DecodeConfig::default());
+/// let mut outcome = PushOutcome::Skipped;
+/// for i in 0..sender.frame_count() {
+///     outcome = rx.push_wire_frame(sender.wire_frame(i)?)?;
+///     if outcome.is_complete() { break; }
+/// }
+/// assert_eq!(outcome, PushOutcome::Complete);
+/// assert_eq!(rx.data().unwrap(), &data[..]);
+/// # Ok::<(), vqrlib_core::Error>(())
+/// ```
+pub struct Receiver {
+    decoder: txqr::Decoder,
+    config: DecodeConfig,
+    complete: bool,
+    data: Option<Vec<u8>>,
+    /// Frames offered that yielded no QR code — a useful liveness signal for the UI.
+    missed_frames: u64,
+    /// Frames successfully read as QR codes.
+    scanned_frames: u64,
+    /// Frames rejected because they were not vqrlib frames at all.
+    foreign_frames: u64,
+    /// Frames where the QR scanner **panicked**. `rqrr` is not panic-free: some
+    /// real-world camera frames (partial codes, extreme perspective, degenerate
+    /// module detection) unwind inside its version / matrix handling. Caught here
+    /// so one bad frame cannot kill a transfer or unwind through FFI into the
+    /// Dart / JVM host. Counted separately from `missed_frames` because it is a
+    /// different class of event worth surfacing.
+    panic_frames: u64,
+    /// Message from the most recent contained scanner panic, for diagnostics.
+    last_panic: Option<String>,
+}
+
+impl Receiver {
+    /// A receiver for the scheme in `config`.
+    pub fn new(config: DecodeConfig) -> Self {
+        Self {
+            decoder: txqr::Decoder::new(config.scheme.to_txqr()),
+            config,
+            complete: false,
+            data: None,
+            missed_frames: 0,
+            scanned_frames: 0,
+            foreign_frames: 0,
+            panic_frames: 0,
+            last_panic: None,
+        }
+    }
+
+    /// Shorthand for a receiver on a bare scheme.
+    pub fn with_scheme(scheme: Scheme) -> Self {
+        Self::new(DecodeConfig::new(scheme))
+    }
+
+    pub fn config(&self) -> &DecodeConfig {
+        &self.config
+    }
+
+    /// Feeds raw protocol bytes (already extracted from a QR code).
+    ///
+    /// Bytes that are not a vqrlib frame are counted as foreign and reported as
+    /// [`PushOutcome::Skipped`] rather than raised as an error -- a live camera
+    /// points at all sorts of things.
+    pub fn push_wire_frame(&mut self, frame: &[u8]) -> Result<PushOutcome> {
+        // `txqr`'s decoder derives slice bounds from parameters read out of the
+        // frame header itself. Hand it a frame written by the OTHER scheme -- a
+        // COMPAT (Luby Transform) frame into a RaptorQ decoder, or vice versa --
+        // and those parameters describe a layout the bytes do not have, so it
+        // slices past the end and PANICS:
+        //
+        //     range end index 40 out of range for slice of length 28
+        //
+        // This is a caller misconfiguration, not a fatal condition, and it must
+        // not unwind through FFI into Dart/JVM. Contain it as a foreign frame.
+        let added = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.decoder.add_frame(frame)
+        }));
+
+        let added = match added {
+            Ok(r) => r,
+            Err(e) => {
+                let msg = e
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .unwrap_or_else(|| "<non-string panic payload>".to_string());
+                self.panic_frames += 1;
+                self.foreign_frames += 1;
+                self.last_panic = Some(msg.clone());
+                // The panic happened part-way through a decoder update, so the
+                // decoder's internal block map may be half-written. Rebuild it
+                // from the configured scheme: any blocks ingested from the
+                // wrong-schemed frames were useless anyway, and this stops the
+                // receiver carrying corrupted state into later frames.
+                self.decoder = txqr::Decoder::new(self.config.scheme.to_txqr());
+                eprintln!(
+                    "[vqrlib] contained decoder panic (scheme mismatch?) \u{2014} {msg}"
+                );
+                return Ok(PushOutcome::Skipped);
+            }
+        };
+
+        match added {
+            Ok(true) => {
+                self.complete = true;
+                self.data = self.decoder.data().map(<[u8]>::to_vec);
+                Ok(PushOutcome::Complete)
+            }
+            Ok(false) => Ok(PushOutcome::Accepted),
+            // A frame that is not a vqrlib frame at all: foreign, skip it.
+            Err(txqr::Error::BadFrame) => {
+                self.foreign_frames += 1;
+                Ok(PushOutcome::Skipped)
+            }
+            // A frame whose header parsed but whose contents are not decodable --
+            // "payload is not base64", a CRC mismatch on a misread QR, a payment
+            // code that happens to start with digits and slashes. A live camera
+            // points at all sorts of things, and one stray code must NOT kill a
+            // transfer in progress. Count it as foreign and keep going.
+            //
+            // This is the difference between "this frame is junk" (tolerable) and
+            // "the transfer you are in is the wrong one" (ParamsChanged, below).
+            Err(txqr::Error::Integrity(_)) => {
+                self.foreign_frames += 1;
+                Ok(PushOutcome::Skipped)
+            }
+            // Genuinely two different vqrlib transfers mixed into one receiver.
+            // That is a real misconfiguration and the caller should know.
+            Err(other) => Err(Error::from(other)),
+        }
+    }
+
+    /// Scans an 8-bit grayscale image for a QR code and, if found, feeds it.
+    ///
+    /// `bytes` is row-major, `width * height` bytes, one byte per pixel.
+    pub fn push_gray(&mut self, width: u32, height: u32, bytes: &[u8]) -> Result<PushOutcome> {
+        let expected = width as usize * height as usize;
+        if bytes.len() < expected {
+            return Err(Error::BufferTooSmall {
+                needed: expected,
+                given: bytes.len(),
+            });
+        }
+
+        // The scan is the only part that can panic (rqrr is not panic-free on
+        // adversarial real-world frames). It is a PURE function of the input, so
+        // catching here leaves `self.decoder` untouched and the session simply
+        // continues with the next frame.
+        let scanned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            txqr::qr::decode(bytes, width, height)
+        }));
+
+        let payload = match scanned {
+            Ok(Ok(p)) => p,
+            // Scanned cleanly, nothing in it.
+            Ok(Err(_)) => {
+                self.missed_frames += 1;
+                return Ok(PushOutcome::Skipped);
+            }
+            // Contained scanner panic: treat like "nothing usable in this frame".
+            Err(e) => {
+                let msg = e
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .unwrap_or_else(|| "<non-string panic payload>".to_string());
+                self.panic_frames += 1;
+                self.missed_frames += 1;
+                self.last_panic = Some(msg.clone());
+                eprintln!("[vqrlib] contained QR scanner panic: {msg}");
+                return Ok(PushOutcome::Skipped);
+            }
+        };
+
+        self.scanned_frames += 1;
+        self.push_wire_frame(&payload)
+    }
+
+    /// Scans an RGBA8888 image, converting to grayscale first.
+    pub fn push_rgba(&mut self, width: u32, height: u32, rgba: &[u8]) -> Result<PushOutcome> {
+        let expected = width as usize * height as usize * 4;
+        if rgba.len() < expected {
+            return Err(Error::BufferTooSmall {
+                needed: expected,
+                given: rgba.len(),
+            });
+        }
+        let gray = rgba_to_gray(rgba, width as usize, height as usize);
+        self.push_gray(width, height, &gray)
+    }
+
+    /// Scans a PNG/JPEG image held in memory.
+    pub fn push_encoded_image(&mut self, bytes: &[u8]) -> Result<PushOutcome> {
+        let img = image::load_from_memory(bytes).map_err(|e| Error::Image(e.to_string()))?;
+        let (w, h) = (img.width(), img.height());
+        let luma = img.to_luma8();
+        self.push_gray(w, h, luma.as_raw())
+    }
+
+    /// Total source blocks the transfer was split into, once known.
+    pub fn total_chunks(&self) -> usize {
+        self.decoder.chunk_count()
+    }
+
+    /// Source blocks recovered so far.
+    pub fn received_chunks(&self) -> usize {
+        self.decoder.received_chunks()
+    }
+
+    /// `0.0 ..= 1.0`. Based on recovered source blocks, not frames seen.
+    pub fn progress(&self) -> f32 {
+        if self.complete {
+            return 1.0;
+        }
+        let total = self.total_chunks();
+        if total == 0 {
+            return 0.0;
+        }
+        (self.received_chunks().min(total) as f32 / total as f32).clamp(0.0, 1.0)
+    }
+
+    pub fn is_complete(&self) -> bool {
+        self.complete
+    }
+
+    /// The reconstructed payload, once complete.
+    pub fn data(&self) -> Option<&[u8]> {
+        self.data.as_deref()
+    }
+
+    /// Takes the payload out, leaving the receiver empty.
+    pub fn take_data(&mut self) -> Option<Vec<u8>> {
+        self.data.take()
+    }
+
+    /// Frames offered that contained no readable QR code.
+    pub fn missed_frames(&self) -> u64 {
+        self.missed_frames
+    }
+
+    /// Frames that were read as QR codes.
+    pub fn scanned_frames(&self) -> u64 {
+        self.scanned_frames
+    }
+
+    /// QR frames read successfully but belonging to something other than a vqrlib
+    /// transfer (a URL QR code, a payment code, ...).
+    pub fn foreign_frames(&self) -> u64 {
+        self.foreign_frames
+    }
+
+    /// Frames where the QR scanner panicked and the panic was contained.
+    ///
+    /// Non-zero is not fatal — the transfer keeps working — but a high count means
+    /// the camera is producing frames that reliably break `rqrr`, and is worth
+    /// checking against [`Receiver::last_panic`].
+    pub fn panic_frames(&self) -> u64 {
+        self.panic_frames
+    }
+
+    /// The message from the most recent contained scanner panic, if any.
+    ///
+    /// This exists because on Android the panic's own stderr is effectively
+    /// unreachable from the app; without it the guard reports "see host stderr"
+    /// and there is nothing to see.
+    pub fn last_panic(&self) -> Option<&str> {
+        self.last_panic.as_deref()
+    }
+
+    /// Drops all state and starts a fresh transfer on the same scheme.
+    pub fn reset(&mut self) {
+        self.decoder = txqr::Decoder::new(self.config.scheme.to_txqr());
+        self.complete = false;
+        self.data = None;
+        self.missed_frames = 0;
+        self.scanned_frames = 0;
+        self.foreign_frames = 0;
+    }
+}
+
+/// BT.601 luma, integer approximation.
+fn rgba_to_gray(rgba: &[u8], width: usize, height: usize) -> Vec<u8> {
+    let n = width * height;
+    let mut gray = vec![0u8; n];
+    for (i, out) in gray.iter_mut().enumerate().take(n) {
+        let b = i * 4;
+        let r = rgba[b] as u32;
+        let g = rgba[b + 1] as u32;
+        let bl = rgba[b + 2] as u32;
+        // (77*R + 150*G + 29*B) >> 8, rounded
+        *out = ((r * 77 + g * 150 + bl * 29 + 128) >> 8) as u8;
+    }
+    gray
+}

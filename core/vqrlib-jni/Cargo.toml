@@ -1,0 +1,24 @@
+[package]
+name = "vqrlib-jni"
+description = "JNI cdylib for vqrlib, consumed by Java/JavaFX/Android."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["capture"]
+# Desktop frame sources. Turn OFF for Android: the camera lives in Kotlin there and
+# frames are pushed in with VqrReceiver.pushGray.
+capture = ["dep:vqrlib-capture"]
+
+[dependencies]
+vqrlib-core = { path = "../vqrlib-core" }
+txqr = { workspace = true }
+vqrlib-capture = { path = "../vqrlib-capture", optional = true }
+jni = "0.21"
+
+[lib]
+name = "vqrlib_jni"
+crate-type = ["cdylib"]
