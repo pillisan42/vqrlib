@@ -13,7 +13,7 @@ four demo apps.
 
 Objective is to have a full example repository with code that works on Java 17+, Flutter, Windows, Linux and Android
 
-Note: This whole codebase has been generated thanks to IA with agentic tool using Qwen 3.8 27B and Qwen4
+Note: This whole codebase has been generated thanks to IA with agentic tool using Qwen 3.8 27B and Qwen4-35-A3B
 
 ---
 
