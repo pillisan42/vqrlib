@@ -55,7 +55,7 @@ export 'src/encode_config.dart'
 export 'src/errors.dart' show VqrException, VqrDisposedException, VqrLibraryNotFoundException;
 export 'src/images.dart' show GrayFrame, RgbaImage;
 export 'src/native_lib.dart' show VqrLib;
-export 'src/receiver.dart' show VqrReceiver;
+export 'src/receiver.dart' show VqrReceiver, scanGrayMulti;
 export 'src/sender.dart' show VqrSender;
 export 'src/stream_api.dart' show ReceiveEvent, ReceiveProgress, ReceiveCompleted, receiveFrom;
 export 'src/generated/vqr_bindings.g.dart' show VqrNative;

@@ -427,6 +427,37 @@ class VqrNative {
           int Function(ffi.Pointer<VqrReceiver>, int, int,
               ffi.Pointer<ffi.Uint8>, int, int)>();
 
+  ffi.Pointer<ffi.Uint8> vqr_scan_gray_multi(
+    int width,
+    int height,
+    ffi.Pointer<ffi.Uint8> pixels,
+    int len,
+    int max_codes,
+    ffi.Pointer<ffi.Size> out_len,
+  ) {
+    return _vqr_scan_gray_multi(
+      width,
+      height,
+      pixels,
+      len,
+      max_codes,
+      out_len,
+    );
+  }
+
+  late final _vqr_scan_gray_multiPtr = _lookup<
+      ffi.NativeFunction<
+          ffi.Pointer<ffi.Uint8> Function(
+              ffi.Int32,
+              ffi.Int32,
+              ffi.Pointer<ffi.Uint8>,
+              ffi.Size,
+              ffi.Int32,
+              ffi.Pointer<ffi.Size>)>>('vqr_scan_gray_multi');
+  late final _vqr_scan_gray_multi = _vqr_scan_gray_multiPtr.asFunction<
+      ffi.Pointer<ffi.Uint8> Function(
+          int, int, ffi.Pointer<ffi.Uint8>, int, int, ffi.Pointer<ffi.Size>)>();
+
   int vqr_receiver_push_rgba(
     ffi.Pointer<VqrReceiver> receiver,
     int width,
@@ -1006,6 +1037,10 @@ const int WINT_MAX = 65535;
 const int VQR_SCHEME_FAST = 0;
 
 const int VQR_SCHEME_COMPAT = 1;
+
+const int VQR_QRBACKEND_ROBUST = 0;
+
+const int VQR_QRBACKEND_FAST = 1;
 
 const int VQR_EC_L = 0;
 

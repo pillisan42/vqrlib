@@ -30,3 +30,6 @@ brotli = { workspace = true, optional = true }
 [lib]
 name = "vqrlib_core"
 crate-type = ["lib"]
+
+[dev-dependencies]
+rqrr = "0.11"

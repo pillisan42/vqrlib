@@ -51,7 +51,7 @@ pub use capture_api::{CapturedFrame, FrameSource, FrameSourceKind};
 pub use config::{DecodeConfig, EncodeConfig, ErrorCorrectionLevel, QrBackend, Scheme};
 pub use envelope::{unwrap as unwrap_envelope, wrap as wrap_envelope, Unwrapped};
 pub use error::{Error, Result};
-pub use receiver::{PushOutcome, Receiver};
+pub use receiver::{scan_gray_multi, PushOutcome, Receiver};
 pub use render::{
     downscale_gray, render_matrix_gray, render_matrix_rgba, rendered_edge, to_png, RenderedImage,
 };

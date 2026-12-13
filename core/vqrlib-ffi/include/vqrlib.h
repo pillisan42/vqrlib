@@ -182,6 +182,17 @@ int32_t vqr_receiver_push_gray_multi(VqrReceiver *receiver,
                                      const uint8_t *pixels, size_t len,
                                      int32_t max_codes);
 
+/* Detection-only scan: returns the wire frames of every QR code detected
+ * and decoded in an 8-bit grayscale image (up to max_codes), WITHOUT
+ * touching any receiver state. Lets the expensive scan run in parallel
+ * across frames while ingestion stays sequential on one receiver.
+ * The frames are packed as [u32 len][frame bytes]... into a fresh block;
+ * *out_len receives the total size; free the block with vqr_free.
+ * -> number of codes found (0 = none), or NULL on error (vqr_last_error). */
+uint8_t *vqr_scan_gray_multi(int32_t width, int32_t height,
+                             const uint8_t *pixels, size_t len,
+                             int32_t max_codes, size_t *out_len);
+
 /* Scan RGBA8888. -> VQR_PUSH_* */
 int32_t vqr_receiver_push_rgba(VqrReceiver *receiver,
                                int32_t width, int32_t height,

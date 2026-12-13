@@ -32,6 +32,55 @@ impl PushOutcome {
     }
 }
 
+/// Scans an 8-bit grayscale image and returns the raw wire frames of every
+/// QR code detected AND decoded in it (up to `max_codes`).
+///
+/// This is the detection half of [`Receiver::push_gray_multi`], extracted as
+/// a PURE function of the input image: it touches no decoder state, so it can
+/// be executed in parallel across frames (one call per camera frame in a
+/// pool of workers / isolates) and the resulting wire frames fed sequentially
+/// into a single receiver via [`Receiver::push_wire_frame`]. Fountain
+/// ingestion is order-agnostic, so frames scanned out of order still count.
+///
+/// `bytes` is row-major, `width * height` bytes. The caller must validate the
+/// buffer length; a short buffer is contained as a panic (see `Err`).
+///
+/// `Err` carries the panic message when the underlying scanner panicked on
+/// this image — rqrr is not panic-free on adversarial real-world frames, and
+/// a panic here is a per-image event, not a session failure.
+pub fn scan_gray_multi(
+    width: u32,
+    height: u32,
+    bytes: &[u8],
+    max_codes: usize,
+) -> std::result::Result<Vec<Vec<u8>>, String> {
+    let max_codes = max_codes.max(1);
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut image = rqrr::PreparedImage::prepare_from_greyscale(
+            width as usize,
+            height as usize,
+            |x, y| bytes[y * width as usize + x],
+        );
+        let mut payloads = Vec::new();
+        for grid in image.detect_grids().into_iter().take(max_codes) {
+            // decode_to writes the raw data bytes; `decode` would go
+            // through String::from_utf8 and reject binary payloads (Fast
+            // frames carry arbitrary bytes).
+            let mut content = Vec::new();
+            if grid.decode_to(&mut content).is_ok() && !content.is_empty() {
+                payloads.push(content);
+            }
+        }
+        payloads
+    }))
+    .map_err(|e| {
+        e.downcast_ref::<String>()
+            .cloned()
+            .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap_or_else(|| "<non-string panic payload>".to_string())
+    })
+}
+
 /// Rebuilds a payload from QR frames caught in any order, with losses.
 ///
 /// Feed it whatever your camera, screen grab, clipboard or file happens to produce.
@@ -248,38 +297,10 @@ impl Receiver {
         }
         let max_codes = max_codes.max(1);
 
-        // The scan is the only part that can panic (rqrr is not panic-free on
-        // adversarial real-world frames). It is a PURE function of the input, so
-        // catching here leaves `self.decoder` untouched and the session simply
-        // continues with the next frame.
-        let scanned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut image = rqrr::PreparedImage::prepare_from_greyscale(
-                width as usize,
-                height as usize,
-                |x, y| bytes[y * width as usize + x],
-            );
-            let mut payloads = Vec::new();
-            for grid in image.detect_grids().into_iter().take(max_codes) {
-                // decode_to writes the raw data bytes; `decode` would go
-                // through String::from_utf8 and reject binary payloads (Fast
-                // frames carry arbitrary bytes).
-                let mut content = Vec::new();
-                if grid.decode_to(&mut content).is_ok() && !content.is_empty() {
-                    payloads.push(content);
-                }
-            }
-            payloads
-        }));
-
-        let payloads = match scanned {
+        let payloads = match scan_gray_multi(width, height, bytes, max_codes) {
             Ok(p) => p,
             // Contained scanner panic: treat like "nothing usable in this frame".
-            Err(e) => {
-                let msg = e
-                    .downcast_ref::<String>()
-                    .cloned()
-                    .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
-                    .unwrap_or_else(|| "<non-string panic payload>".to_string());
+            Err(msg) => {
                 self.panic_frames += 1;
                 self.missed_frames += 1;
                 self.last_panic = Some(msg.clone());

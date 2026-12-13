@@ -233,3 +233,60 @@ class VqrReceiver {
       'chunks: ${receivedChunks < 0 ? "?" : receivedChunks}/'
       '${totalChunks < 0 ? "?" : totalChunks})';
 }
+
+/// Scans an 8-bit grayscale image and returns the wire frames of every QR
+/// code detected AND decoded in it (up to [maxCodes]) — **detection only**:
+/// no receiver state is touched, so this is a pure function of the image.
+///
+/// This is the detection half of [VqrReceiver.pushGrayMulti], extracted so
+/// the expensive scan can run in parallel across frames (one call per camera
+/// frame in a pool of isolates) while ingestion stays sequential on a single
+/// receiver — fountain decoding is order-agnostic, so frames scanned out of
+/// order still count:
+///
+/// ```dart
+/// for (final frame in scanGrayMulti(gray, w, h, maxCodes: 4)) {
+///   if (rx.pushWire(frame) == PushResult.complete) break;
+/// }
+/// ```
+///
+/// [pixels] is row-major, `width * height` bytes, one byte per pixel.
+/// Returns an empty list when the image holds no decodable vqrlib-agnostic
+/// QR codes (foreign codes are included here — filtering is the receiver's
+/// job via [VqrReceiver.pushWire]).
+List<Uint8List> scanGrayMulti(Uint8List pixels, int width, int height,
+    {int maxCodes = 1, VqrLib? lib}) {
+  final ffi = (lib ?? VqrLib.instance).ffi;
+  clearNativeError(ffi);
+  final bytes = Uint8List.fromList(pixels);
+  final outLen = calloc<Size>(1);
+  try {
+    final ptr = withNativeBytes(
+        bytes,
+        (p) => ffi.vqr_scan_gray_multi(width, height, p, bytes.length,
+            maxCodes < 1 ? 1 : maxCodes, outLen));
+    if (ptr == nullptr) {
+      throw VqrException('scanGrayMulti',
+          nativeMessage: lastNativeError(ffi) ?? 'unknown error');
+    }
+    final packed = takeBytes(ffi, ptr, outLen.value);
+    if (packed == null || packed.isEmpty) return const <Uint8List>[];
+    // Unpack the [u32 len][frame bytes]... sequence the native side wrote
+    // (little-endian, parsed byte-wise so host endianness is irrelevant).
+    final out = <Uint8List>[];
+    var off = 0;
+    while (off + 4 <= packed.length) {
+      final len = packed[off] |
+          (packed[off + 1] << 8) |
+          (packed[off + 2] << 16) |
+          (packed[off + 3] << 24);
+      off += 4;
+      if (len == 0 || off + len > packed.length) break;
+      out.add(Uint8List.sublistView(packed, off, off + len));
+      off += len;
+    }
+    return out;
+  } finally {
+    calloc.free(outLen);
+  }
+}

@@ -33,20 +33,24 @@ class _ReceivePageState extends State<ReceivePage> {
   CameraController? _camera;
   bool _scanning = false;
 
-  // --- decode worker isolate ------------------------------------------------
-  // All per-frame work (Y-plane extraction + native QR decode) runs in a
-  // background isolate; the UI isolate only gates and hands over plane
-  // bytes, and refreshes the status text at most ~4x/s. That removes the
-  // UI freezes and the camera-frame backlog that happened when everything
-  // ran on the main isolate.
-  ReceivePort? _workerOut;
-  SendPort? _workerControl; // UI → worker (channels/stop)
-  SendPort? _frameSend;     // UI → worker (frame data)
-  bool _workerReady = false;
-  /// Worker is still decoding → new frames are dropped (drop-oldest: every
-  /// camera frame is a fresh view of the same animation; queued stale frames
-  /// only add latency).
-  bool _frameBusy = false;
+  // --- detector pool (parallel scan, sequential ingest) --------------------
+  // QR scanning (detect grids + decode wire frames) is a PURE function of
+  // the image, so [_detectorCount] isolates scan camera frames in parallel.
+  // Ingestion stays sequential: ONE [VqrReceiver] owned by the UI isolate —
+  // `push_wire_frame` is microsecond fountain bookkeeping, and the receiver
+  // is a single state machine that cannot be shared or merged across
+  // isolates. A frame is dropped only when ALL detectors are busy.
+  static const int _detectorCount = 3;
+  ReceivePort? _poolOut;
+  final List<SendPort?> _detectorFrames = List.filled(_detectorCount, null);
+  final List<SendPort> _detectorStops = <SendPort>[];
+  final List<bool> _detectorBusy = List.filled(_detectorCount, false);
+  int _detectorNext = 0; // round-robin start position
+
+  /// The single sequential fountain receiver (UI isolate).
+  VqrReceiver? _rx;
+  /// Delta baseline for [_ingested]: the receiver's unique-chunk counter.
+  int _lastChunks = 0;
   DateTime? _lastUiUpdate;
 
   /// A [ _startScan] is in flight (button disabled; guards double-taps).
@@ -149,12 +153,15 @@ class _ReceivePageState extends State<ReceivePage> {
       }
 
       // Start the stream BEFORE handing ownership to [_camera]/[_scanning]:
-      // [_onFrame] is gated on `_frameSend != null && _scanning`, so early
+      // [_onFrame] is gated on `_scanning` and a live receiver, so early
       // frames are ignored, and a failure here still leaves the controller
       // ours to dispose in the catch below.
       await controller.startImageStream(_onFrame);
 
-      _startWorker();
+      // One receiver for the whole session; if this throws, the catch below
+      // still owns `controller` and disposes it.
+      _rx = VqrReceiver(scheme: Scheme.fast);
+      _startDetectors();
       _camera = controller;
       controller = null; // ownership transferred to the state
       setState(() {
@@ -163,7 +170,7 @@ class _ReceivePageState extends State<ReceivePage> {
         _warning = null;
         _ingested = 0;
         _framesScanned = 0;
-        _frameBusy = false;
+        _lastChunks = 0;
         _lastUiUpdate = null;
         _lastPushAt = null;
       });
@@ -185,27 +192,29 @@ class _ReceivePageState extends State<ReceivePage> {
     }
   }
 
-  /// Starts the decode worker isolate (owns the native receiver — see
-  /// [_receiveWorker] for why one worker beats a pool here).
-  void _startWorker() {
-    _workerOut = ReceivePort()..listen(_onWorkerMessage);
-    unawaited(Isolate.spawn(_receiveWorker, <String, Object?>{
-      'out': _workerOut!.sendPort,
-      'channels': _channels,
-    }).then((_) {}).catchError((Object e) {
-      _setStatus('Decode worker failed to start: $e');
-    }));
+  /// Spawns the detector pool (see [_detectorIsolate]).
+  void _startDetectors() {
+    _detectorFrames.setAll(0, List.filled(_detectorCount, null));
+    _detectorBusy.setAll(0, List.filled(_detectorCount, false));
+    _detectorNext = 0;
+    _poolOut = ReceivePort()..listen(_onPoolMessage);
+    for (var i = 0; i < _detectorCount; i++) {
+      unawaited(Isolate.spawn(_detectorIsolate, <String, Object?>{
+        'out': _poolOut!.sendPort,
+        'id': i,
+      }).then((_) {}).catchError((Object e) {
+        _setStatus('Detector $i failed to start: $e');
+      }));
+    }
   }
 
-  /// Camera callback (UI isolate): keep it CHEAP — gate, then hand the raw
-  /// Y plane to the decode worker. If the worker is still decoding the
-  /// previous frame, the frame is dropped (drop-oldest).
+  /// Camera callback (UI isolate): keep it CHEAP — gate, pick a free
+  /// detector (round-robin), hand over the raw Y plane. A frame is dropped
+  /// only when ALL detectors are busy (drop-oldest: every camera frame is a
+  /// fresh view of the same animation; queued stale frames only add latency).
   void _onFrame(CameraImage image) {
-    final send = _frameSend;
-    if (send == null || !_workerReady || !_scanning || _received != null) {
-      return;
-    }
-    if (_frameBusy) return; // drop-oldest: never queue stale frames
+    if (!_scanning || _received != null || _rx == null) return;
+    if (_detectorFrames.every((s) => s == null)) return; // pool not ready yet
     try {
       if (!_fastScan) {
         // Robust mode: at most one decode attempt per ~80 ms.
@@ -219,89 +228,148 @@ class _ReceivePageState extends State<ReceivePage> {
           image.planes.isEmpty) {
         return;
       }
+      var idx = -1;
+      for (var k = 0; k < _detectorCount; k++) {
+        final i = (_detectorNext + k) % _detectorCount;
+        if (!_detectorBusy[i] && _detectorFrames[i] != null) {
+          idx = i;
+          break;
+        }
+      }
+      if (idx < 0) return; // all detectors busy — drop this frame
+      _detectorNext = (idx + 1) % _detectorCount;
+      _detectorBusy[idx] = true;
       final plane = image.planes.first; // Y (luma)
-      _frameBusy = true;
-      send.send(<String, Object?>{
-        'type': 'frame',
+      _detectorFrames[idx]!.send(<String, Object?>{
         'w': image.width,
         'h': image.height,
         'stride': plane.bytesPerRow,
         'ps': plane.bytesPerPixel ?? 1,
         'px': plane.bytes,
+        'max': _channels,
       });
     } on Object catch (e) {
-      _frameBusy = false;
+      for (var i = 0; i < _detectorCount; i++) {
+        _detectorBusy[i] = false;
+      }
       _setStatus('Frame handoff failed: $e');
     }
   }
 
-  /// Worker → UI messages: handshake, throttled progress, completion, errors.
-  void _onWorkerMessage(dynamic msg) {
+  /// Detector → UI messages: handshake, scan results, errors.
+  void _onPoolMessage(dynamic msg) {
     final m = msg as Map<Object?, Object?>;
     switch (m['type'] as String?) {
       case 'ready':
-        _workerControl = m['control'] as SendPort;
-        _frameSend = m['frames'] as SendPort;
-        _workerReady = true;
-        break;
-      case 'progress':
-        _frameBusy = false;
-        _framesScanned = m['scanned'] as int;
-        _ingested = m['ingested'] as int;
-        // Throttle UI updates to ~4 Hz: a setState per camera frame froze
-        // the UI alongside the decode work itself.
-        final now = DateTime.now();
-        final last = _lastUiUpdate;
-        if (last != null && now.difference(last).inMilliseconds < 250) return;
-        _lastUiUpdate = now;
-        if (!mounted) return;
-        final p = (m['progress'] as num).toDouble();
-        final chunkLen = m['chunkLen'] as int? ?? 0;
-        final start = _scanStart;
-        // Live data-rate estimate: codes ingested per second since the scan
-        // started, plus the wire byte rate (codes/s × chunk size). Both
-        // scale with the channel count.
-        String rateTxt = '';
-        if (start != null) {
-          final elSec = now.difference(start).inMilliseconds / 1000;
-          if (elSec >= 1) {
-            final kbPerSec =
-                chunkLen > 0 ? _ingested * chunkLen / 1024 / elSec : null;
-            rateTxt = ' · ≈${(_ingested / elSec).toStringAsFixed(1)} codes/s'
-                '${kbPerSec != null ? ' · ≈${kbPerSec.toStringAsFixed(1)} KB/s' : ''}';
-          }
+        final id = m['id'] as int;
+        if (id >= 0 && id < _detectorCount) {
+          _detectorFrames[id] = m['frames'] as SendPort;
+          _detectorStops.add(m['stop'] as SendPort);
         }
-        setState(() {
-          _status = 'Scanning… ${(p * 100).toStringAsFixed(0)}% '
-              '($_framesScanned frames$rateTxt)';
-          // Long-transfer warning: once a few percent is in, extrapolate
-          // the total time; past ~30 s, tell the user to keep scanning.
-          if (start != null && p > 0.02 && _warning == null) {
-            final elapsedSec = now.difference(start).inMilliseconds / 1000;
-            final totalSec = elapsedSec / p;
-            if (totalSec > 30) {
-              final est = totalSec >= 60
-                  ? '${(totalSec / 60).toStringAsFixed(1)} min'
-                  : '${totalSec.round()} s';
-              _warning = 'Large transfer — roughly $est total. '
-                  'Keep the camera steady and the phone awake.';
-            }
-          }
-        });
         break;
-      case 'complete':
-        _frameBusy = false;
-        _onCompleteData(m['data'] as Uint8List?, m['name'] as String?);
+      case 'scan':
+        final id = m['id'] as int;
+        if (id >= 0 && id < _detectorCount) _detectorBusy[id] = false;
+        _ingestWires((m['frames'] as List<Object?>).cast<Uint8List>());
         break;
       case 'error':
-        _frameBusy = false;
+        final id = m['id'] as int?;
+        if (id != null && id >= 0 && id < _detectorCount) {
+          _detectorBusy[id] = false;
+        }
         _setStatus('Decode error: ${m['message']}');
         break;
     }
   }
 
-  /// Transfer complete: the worker took the data out of the native receiver
-  /// and sent it over. The sender may have encoded a file name into the
+  /// Sequentially ingests the wire frames one detector found. The receiver
+  /// is order-agnostic, so results arriving out of scan order are fine.
+  void _ingestWires(List<Uint8List> wires) {
+    final rx = _rx;
+    if (rx == null || _received != null) return;
+    _framesScanned++;
+    for (final w in wires) {
+      final PushResult res;
+      try {
+        res = rx.pushWire(w);
+      } on Object catch (e) {
+        _setStatus('Decode error: $e');
+        return;
+      }
+      // Delta of the receiver's unique-chunk counter = codes actually
+      // ingested by THIS frame (duplicates don't move it).
+      final chunks = rx.receivedChunks;
+      if (chunks > _lastChunks) {
+        _ingested += chunks - _lastChunks;
+        _lastChunks = chunks;
+      }
+      if (res == PushResult.complete) {
+        final data = rx.takeData();
+        final name = rx.filename;
+        _disposeReceiver();
+        _onCompleteData(data, name);
+        return;
+      }
+    }
+    _updateScanStatus();
+  }
+
+  /// Throttled (~4 Hz) status refresh — a setState per camera frame froze
+  /// the UI alongside the decode work itself.
+  void _updateScanStatus() {
+    final rx = _rx;
+    if (rx == null) return;
+    final now = DateTime.now();
+    final last = _lastUiUpdate;
+    if (last != null && now.difference(last).inMilliseconds < 250) return;
+    _lastUiUpdate = now;
+    if (!mounted) return;
+    final p = rx.progress;
+    final chunkLen = rx.chunkLen;
+    final start = _scanStart;
+    // Live data-rate estimate: codes ingested per second since the scan
+    // started, plus the wire byte rate (codes/s × chunk size).
+    String rateTxt = '';
+    if (start != null) {
+      final elSec = now.difference(start).inMilliseconds / 1000;
+      if (elSec >= 1) {
+        final kbPerSec =
+            chunkLen > 0 ? _ingested * chunkLen / 1024 / elSec : null;
+        rateTxt = ' · ≈${(_ingested / elSec).toStringAsFixed(1)} codes/s'
+            '${kbPerSec != null ? ' · ≈${kbPerSec.toStringAsFixed(1)} KB/s' : ''}';
+      }
+    }
+    setState(() {
+      _status = 'Scanning… ${(p * 100).toStringAsFixed(0)}% '
+          '($_framesScanned frames$rateTxt)';
+      // Long-transfer warning: once a few percent is in, extrapolate
+      // the total time; past ~30 s, tell the user to keep scanning.
+      if (start != null && p > 0.02 && _warning == null) {
+        final elapsedSec = now.difference(start).inMilliseconds / 1000;
+        final totalSec = elapsedSec / p;
+        if (totalSec > 30) {
+          final est = totalSec >= 60
+              ? '${(totalSec / 60).toStringAsFixed(1)} min'
+              : '${totalSec.round()} s';
+          _warning = 'Large transfer — roughly $est total. '
+              'Keep the camera steady and the phone awake.';
+        }
+      }
+    });
+  }
+
+  /// Frees the native receiver exactly once (teardown, completion, errors).
+  void _disposeReceiver() {
+    final rx = _rx;
+    _rx = null;
+    if (rx != null) {
+      try {
+        rx.dispose();
+      } on Object catch (_) {}
+    }
+  }
+
+  /// Transfer complete: the data came straight out of the native receiver. The sender may have encoded a file name into the
   /// transfer; propose it in the save dialog (fall back to a guessed name).
   void _onCompleteData(Uint8List? data, String? suggestedRaw) {
     final suggested = _sanitizeFileName(suggestedRaw);
@@ -419,20 +487,20 @@ class _ReceivePageState extends State<ReceivePage> {
         await camera.dispose();
       } on Object catch (_) {}
     }
-    // Stop the decode worker: it frees the native receiver itself and exits
-    // once its ports are closed.
-    final control = _workerControl;
-    _workerControl = null;
-    _frameSend = null;
-    _workerReady = false;
-    _frameBusy = false;
-    if (control != null) {
+    // Stop the detector pool and free the receiver. Every step is guarded
+    // independently: one failing dispose must not skip the others.
+    _disposeReceiver();
+    for (final stop in _detectorStops) {
       try {
-        control.send(<String, Object?>{'type': 'stop'});
+        stop.send(<String, Object?>{'type': 'stop'});
       } on Object catch (_) {}
     }
-    final out = _workerOut;
-    _workerOut = null;
+    _detectorStops.clear();
+    _detectorFrames.setAll(0, List.filled(_detectorCount, null));
+    _detectorBusy.setAll(0, List.filled(_detectorCount, false));
+    _detectorNext = 0;
+    final out = _poolOut;
+    _poolOut = null;
     if (out != null) {
       out.close();
     }
@@ -542,12 +610,10 @@ class _ReceivePageState extends State<ReceivePage> {
                 selected: {_channels},
                 showSelectedIcon: false,
                 onSelectionChanged: (s) {
+                  // Detectors read this per frame (max codes to take from
+                  // each image), so the change applies live with no control
+                  // message.
                   setState(() => _channels = s.first);
-                  // Live-update the worker's ingestion width.
-                  try {
-                    _workerControl?.send(
-                        <String, Object?>{'type': 'channels', 'n': _channels});
-                  } on Object catch (_) {}
                 },
               ),
             ],
@@ -599,50 +665,26 @@ class _ReceivePageState extends State<ReceivePage> {
     );
   }
 }
-/// Decode worker isolate: owns the [VqrReceiver] and does ALL per-frame work
-/// (Y-plane extraction + native multi-code decode), off the UI isolate.
-///
-/// Why one worker and not a pool of decoders: the native receiver is a
-/// sequential fountain-decoding state machine — not thread-safe and not
-/// shareable across workers — and QR detection inside a single frame is
-/// already fast native code. The bottleneck was that everything ran on the
-/// UI isolate (freezing the app and backing up the camera queue). One
-/// worker + drop-oldest handoff (UI side) keeps latency minimal; frames are
-/// fresh views of the same animation, so a queue of stale frames only adds
-/// delay.
-void _receiveWorker(Map<Object?, Object?> args) {
+/// Detector isolate: scans camera frames (Y-plane extraction + native
+/// multi-code QR scan) and returns the wire frames found. PURE function —
+/// it holds no receiver state — so [_detectorCount] of these run in
+/// parallel; the UI isolate ingests their results sequentially into the
+/// single [VqrReceiver] (fountain ingestion is order-agnostic and cheap).
+void _detectorIsolate(Map<Object?, Object?> args) {
   final out = args['out'] as SendPort;
-  final control = ReceivePort();
+  final id = args['id'] as int;
+  final stop = ReceivePort();
   final frames = ReceivePort();
   out.send(<String, Object?>{
     'type': 'ready',
-    'control': control.sendPort,
+    'id': id,
     'frames': frames.sendPort,
+    'stop': stop.sendPort,
   });
 
-  VqrReceiver? rx;
-  try {
-    rx = VqrReceiver(scheme: Scheme.fast);
-  } on Object catch (e) {
-    out.send(<String, Object?>{'type': 'error', 'message': '$e'});
-    control.close();
-    frames.close();
-    return;
-  }
-
-  var channels = (args['channels'] as int? ?? 1).clamp(1, 4);
-  var scanned = 0;
-  /// Total NEW codes ingested (not frames): a single multi-code frame
-  /// contributes up to `channels` codes, so counting frames underreported
-  /// the 4-channel rate by 4x.
-  var ingested = 0;
-  var lastChunks = 0;
-
   frames.listen((dynamic msg) {
-    final r = rx;
-    if (r == null || msg is! Map) return;
+    if (msg is! Map) return;
     final m = Map<Object?, Object?>.from(msg);
-    PushResult result;
     try {
       final gray = extractYPlane(
         bytes: m['px'] as Uint8List,
@@ -651,52 +693,22 @@ void _receiveWorker(Map<Object?, Object?> args) {
         rowStride: m['stride'] as int,
         pixelStride: m['ps'] as int,
       );
-      scanned++;
-      result = r.pushGrayMulti(m['w'] as int, m['h'] as int, gray, channels);
-      // Delta of the receiver's unique-chunk counter = codes actually
-      // ingested by THIS frame (duplicates don't move it).
-      final chunks = r.receivedChunks;
-      if (chunks > lastChunks) {
-        ingested += chunks - lastChunks;
-        lastChunks = chunks;
-      }
+      final mx = m['max'] as int? ?? 4;
+      final wires = scanGrayMulti(gray, m['w'] as int, m['h'] as int,
+          maxCodes: mx < 1 ? 1 : (mx > 4 ? 4 : mx));
+      out.send(<String, Object?>{'type': 'scan', 'id': id, 'frames': wires});
     } on Object catch (e) {
-      out.send(<String, Object?>{'type': 'error', 'message': '$e'});
-      return;
-    }
-    if (result == PushResult.complete) {
-      // Take the payload out here (the receiver lives in this isolate) and
-      // hand it to the UI once.
-      final name = r.filename;
-      final data = r.takeData();
       out.send(
-          <String, Object?>{'type': 'complete', 'data': data, 'name': name});
-      r.dispose();
-      rx = null;
-      return;
+          <String, Object?>{'type': 'error', 'id': id, 'message': '$e'});
     }
-    out.send(<String, Object?>{
-      'type': 'progress',
-      'scanned': scanned,
-      'ingested': ingested,
-      'progress': r.progress,
-      'chunkLen': r.chunkLen,
-    });
   });
 
-  control.listen((dynamic msg) {
-    if (msg is! Map) return;
-    if (msg['type'] == 'channels') {
-      channels = (msg['n'] as int).clamp(1, 4);
-      return;
-    }
-    if (msg['type'] == 'stop') {
-      // Clean shutdown: free the native receiver and close both ports; the
-      // isolate exits when its event loop drains.
-      rx?.dispose();
-      rx = null;
+  stop.listen((dynamic msg) {
+    if (msg is Map && msg['type'] == 'stop') {
+      // Clean shutdown: close both ports; the isolate exits when its event
+      // loop drains.
       frames.close();
-      control.close();
+      stop.close();
     }
   });
 }

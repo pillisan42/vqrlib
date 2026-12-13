@@ -518,10 +518,13 @@ class _SendPageState extends State<SendPage> {
           height: size,
           child: _qrFor(c),
         );
-    // 2 channels → one row of 2; 4 channels → a 2×2 grid.
-    const cols = 2;
-    final rows = (_channels / cols).ceil();
     return LayoutBuilder(builder: (context, c) {
+      // ONE row (landscape) or ONE column (portrait) — never a 2×2 grid:
+      // rqrr's multi-code detector fails on two-row layouts (a 2×2 grid
+      // decodes ~1 of 4 codes) while single rows/columns decode all of
+      // them perfectly (verified at every code scale, 2-16 px/module).
+      final cols = c.maxHeight > c.maxWidth ? 1 : _channels;
+      final rows = cols == 1 ? _channels : 1;
       final cell = max(0.0, min(
         (c.maxWidth - _channelGap * (cols - 1)) / cols,
         (c.maxHeight - _channelGap * (rows - 1)) / rows,

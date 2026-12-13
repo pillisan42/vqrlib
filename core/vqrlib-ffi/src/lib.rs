@@ -16,7 +16,8 @@ use std::ffi::{c_char, c_int, c_void, CString};
 use std::panic::AssertUnwindSafe;
 
 use vqrlib_core::{
-    DecodeConfig, EncodeConfig, ErrorCorrectionLevel, QrBackend, Receiver, Scheme, Sender,
+    scan_gray_multi, DecodeConfig, EncodeConfig, ErrorCorrectionLevel, QrBackend, Receiver,
+    Scheme, Sender,
 };
 
 thread_local! {
@@ -512,6 +513,65 @@ pub unsafe extern "C" fn vqr_receiver_push_gray_multi(
             Err(e) => {
                 set_error(e);
                 -1
+            }
+        }
+    })
+}
+
+/// Scans an 8-bit grayscale image and returns the wire frames of every QR
+/// code detected AND decoded in it (up to `max_codes`) — detection only, no
+/// receiver state involved. This lets the expensive scan step run in
+/// parallel across frames (e.g. one call per camera frame in a pool of
+/// workers) while ingestion stays sequential on a single receiver via
+/// [`vqr_receiver_push_wire_frame`].
+///
+/// The wire frames are packed into a fresh malloc'd block as a sequence of
+/// little-endian `u32` length prefixes followed by the frame bytes; the
+/// total size is written to `*out_len`. Free the block with [`vqr_free`].
+///
+/// Returns the number of codes found (`0` when the image holds none), or
+/// `-1` as a null pointer on error — message via [`vqr_last_error`].
+#[no_mangle]
+pub unsafe extern "C" fn vqr_scan_gray_multi(
+    width: c_int,
+    height: c_int,
+    pixels: *const u8,
+    len: usize,
+    max_codes: c_int,
+    out_len: *mut usize,
+) -> *mut c_void {
+    if out_len.is_null() {
+        return std::ptr::null_mut();
+    }
+    unsafe {
+        *out_len = 0;
+    }
+    guard!(std::ptr::null_mut(), {
+        if pixels.is_null() || width <= 0 || height <= 0 {
+            set_error("vqr_scan_gray_multi: null pixels or non-positive dimensions");
+            return std::ptr::null_mut();
+        }
+        let buf = unsafe { std::slice::from_raw_parts(pixels, len) };
+        match scan_gray_multi(
+            width as u32,
+            height as u32,
+            buf,
+            max_codes.max(1) as usize,
+        ) {
+            Ok(frames) => {
+                // Pack: [u32 len][frame bytes] [u32 len][frame bytes] ...
+                let total = frames.iter().map(|f| 4 + f.len()).sum::<usize>();
+                let mut out = Vec::with_capacity(total);
+                for f in &frames {
+                    out.extend_from_slice(&(f.len() as u32).to_le_bytes());
+                    out.extend_from_slice(f);
+                }
+                unsafe { dup_out(&out, out_len) as *mut c_void }
+            }
+            Err(msg) => {
+                // Contained scanner panic: report it, hand back an empty list.
+                set_error(msg);
+                unsafe { dup_out(&[], out_len) as *mut c_void }
             }
         }
     })

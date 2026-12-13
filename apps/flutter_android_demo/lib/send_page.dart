@@ -251,35 +251,36 @@ class _SendPageState extends State<SendPage> {
   }
 
   /// The phase-shifted QR for channel [c]: same frame loop, starting at
-  /// frame `c · frameCount / _channels`.
+  /// frame `round(c · frameCount / _channels)` (round, not truncate: with a
+  /// short loop integer division could hand two channels the SAME offset
+  /// and they would flash duplicate chunks side by side).
   Widget _qrAt(int c) {
     final n = _pngs.length;
-    final idx = (_frame + (n * c) ~/ _channels) % n;
+    final idx = (_frame + (n * c / _channels).round()) % n;
     return Image.memory(_pngs[idx], fit: BoxFit.contain);
   }
 
   /// 1, 2 or 4 phase-shifted channels side by side. The multi-channel grids
   /// need a bounded height (they live in a ListView card), hence the fixed
   /// 320 px box with Expanded rows/columns inside.
+  ///
+  /// IMPORTANT: channels go in ONE row — never a 2×2 grid. rqrr's
+  /// multi-code detector fails on two-row layouts (a 2×2 grid decodes
+  /// ~1 of 4 codes) while a single row decodes all of them perfectly
+  /// (verified at every code scale, 2-16 px/module).
   Widget _channelGrid() {
     if (_channels == 1) return _qrAt(0);
-    Row pair(int a, int b) => Row(
-          children: [
-            Expanded(child: _qrAt(a)),
-            const SizedBox(width: 8),
-            Expanded(child: _qrAt(b)),
+    return SizedBox(
+      height: 320,
+      child: Row(
+        children: [
+          for (var i = 0; i < _channels; i++) ...[
+            if (i > 0) const SizedBox(width: 8),
+            Expanded(child: _qrAt(i)),
           ],
-        );
-    final Widget grid = _channels == 2
-        ? pair(0, 1)
-        : Column(
-            children: [
-              Expanded(child: pair(0, 1)),
-              const SizedBox(height: 8),
-              Expanded(child: pair(2, 3)),
-            ],
-          );
-    return SizedBox(height: 320, child: grid);
+        ],
+      ),
+    );
   }
 
   /// User-initiated stop (the Stop button). [dispose] does the same cleanup
