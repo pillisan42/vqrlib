@@ -9,6 +9,7 @@
 library;
 
 import 'dart:async';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:camera/camera.dart';
@@ -30,8 +31,23 @@ class ReceivePage extends StatefulWidget {
 
 class _ReceivePageState extends State<ReceivePage> {
   CameraController? _camera;
-  VqrReceiver? _rx;
   bool _scanning = false;
+
+  // --- decode worker isolate ------------------------------------------------
+  // All per-frame work (Y-plane extraction + native QR decode) runs in a
+  // background isolate; the UI isolate only gates and hands over plane
+  // bytes, and refreshes the status text at most ~4x/s. That removes the
+  // UI freezes and the camera-frame backlog that happened when everything
+  // ran on the main isolate.
+  ReceivePort? _workerOut;
+  SendPort? _workerControl; // UI → worker (channels/stop)
+  SendPort? _frameSend;     // UI → worker (frame data)
+  bool _workerReady = false;
+  /// Worker is still decoding → new frames are dropped (drop-oldest: every
+  /// camera frame is a fresh view of the same animation; queued stale frames
+  /// only add latency).
+  bool _frameBusy = false;
+  DateTime? _lastUiUpdate;
 
   /// A [ _startScan] is in flight (button disabled; guards double-taps).
   bool _starting = false;
@@ -133,12 +149,12 @@ class _ReceivePageState extends State<ReceivePage> {
       }
 
       // Start the stream BEFORE handing ownership to [_camera]/[_scanning]:
-      // [_onFrame] is gated on `_rx != null && _scanning`, so early frames
-      // are ignored, and a failure here still leaves the controller ours to
-      // dispose in the catch below.
+      // [_onFrame] is gated on `_frameSend != null && _scanning`, so early
+      // frames are ignored, and a failure here still leaves the controller
+      // ours to dispose in the catch below.
       await controller.startImageStream(_onFrame);
 
-      _rx = VqrReceiver(scheme: Scheme.fast);
+      _startWorker();
       _camera = controller;
       controller = null; // ownership transferred to the state
       setState(() {
@@ -146,6 +162,10 @@ class _ReceivePageState extends State<ReceivePage> {
         _scanStart = DateTime.now();
         _warning = null;
         _ingested = 0;
+        _framesScanned = 0;
+        _frameBusy = false;
+        _lastUiUpdate = null;
+        _lastPushAt = null;
       });
       _updateWakelock();
       _setStatus('Scanning… point the camera at the animated QR codes.');
@@ -165,11 +185,27 @@ class _ReceivePageState extends State<ReceivePage> {
     }
   }
 
-  /// Camera callback (UI isolate): keep it cheap — throttle, extract the Y
-  /// plane, push into the native receiver.
+  /// Starts the decode worker isolate (owns the native receiver — see
+  /// [_receiveWorker] for why one worker beats a pool here).
+  void _startWorker() {
+    _workerOut = ReceivePort()..listen(_onWorkerMessage);
+    unawaited(Isolate.spawn(_receiveWorker, <String, Object?>{
+      'out': _workerOut!.sendPort,
+      'channels': _channels,
+    }).then((_) {}).catchError((Object e) {
+      _setStatus('Decode worker failed to start: $e');
+    }));
+  }
+
+  /// Camera callback (UI isolate): keep it CHEAP — gate, then hand the raw
+  /// Y plane to the decode worker. If the worker is still decoding the
+  /// previous frame, the frame is dropped (drop-oldest).
   void _onFrame(CameraImage image) {
-    final rx = _rx;
-    if (rx == null || !_scanning || _received != null) return;
+    final send = _frameSend;
+    if (send == null || !_workerReady || !_scanning || _received != null) {
+      return;
+    }
+    if (_frameBusy) return; // drop-oldest: never queue stale frames
     try {
       if (!_fastScan) {
         // Robust mode: at most one decode attempt per ~80 ms.
@@ -184,71 +220,91 @@ class _ReceivePageState extends State<ReceivePage> {
         return;
       }
       final plane = image.planes.first; // Y (luma)
-      final gray = extractYPlane(
-        bytes: plane.bytes,
-        width: image.width,
-        height: image.height,
-        rowStride: plane.bytesPerRow,
-        pixelStride: plane.bytesPerPixel ?? 1,
-      );
+      _frameBusy = true;
+      send.send(<String, Object?>{
+        'type': 'frame',
+        'w': image.width,
+        'h': image.height,
+        'stride': plane.bytesPerRow,
+        'ps': plane.bytesPerPixel ?? 1,
+        'px': plane.bytes,
+      });
+    } on Object catch (e) {
+      _frameBusy = false;
+      _setStatus('Frame handoff failed: $e');
+    }
+  }
 
-      _framesScanned++;
-      final result =
-          rx.pushGrayMulti(image.width, image.height, gray, _channels);
-      if (result != PushResult.skipped) _ingested++;
-      if (result == PushResult.complete) {
-        _onComplete(rx);
-      } else if (mounted) {
-        // Long-transfer warning: once a few percent is in, extrapolate the
-        // total time; past ~30 s, tell the user to keep scanning.
+  /// Worker → UI messages: handshake, throttled progress, completion, errors.
+  void _onWorkerMessage(dynamic msg) {
+    final m = msg as Map<Object?, Object?>;
+    switch (m['type'] as String?) {
+      case 'ready':
+        _workerControl = m['control'] as SendPort;
+        _frameSend = m['frames'] as SendPort;
+        _workerReady = true;
+        break;
+      case 'progress':
+        _frameBusy = false;
+        _framesScanned = m['scanned'] as int;
+        _ingested = m['ingested'] as int;
+        // Throttle UI updates to ~4 Hz: a setState per camera frame froze
+        // the UI alongside the decode work itself.
+        final now = DateTime.now();
+        final last = _lastUiUpdate;
+        if (last != null && now.difference(last).inMilliseconds < 250) return;
+        _lastUiUpdate = now;
+        if (!mounted) return;
+        final p = (m['progress'] as num).toDouble();
+        final chunkLen = m['chunkLen'] as int? ?? 0;
         final start = _scanStart;
-        final p = rx.progress;
-        if (start != null && p > 0.02 && _warning == null) {
-          final elapsedSec =
-              DateTime.now().difference(start).inMilliseconds / 1000;
-          final totalSec = elapsedSec / p;
-          if (totalSec > 30) {
-            // Seconds below a minute, minutes from 60 s up.
-            final est = totalSec >= 60
-                ? '${(totalSec / 60).toStringAsFixed(1)} min'
-                : '${totalSec.round()} s';
-            setState(() => _warning =
-                'Large transfer — roughly $est total. '
-                'Keep the camera steady and the phone awake.');
-          }
-        }
         // Live data-rate estimate: codes ingested per second since the scan
-        // started (blank/foreign frames don't count), plus the wire byte
-        // rate (codes/s × chunk size). Both scale with the channel count —
-        // ingesting 4 codes per frame really is ~4× the rate.
+        // started, plus the wire byte rate (codes/s × chunk size). Both
+        // scale with the channel count.
         String rateTxt = '';
         if (start != null) {
-          final elSec =
-              DateTime.now().difference(start).inMilliseconds / 1000;
+          final elSec = now.difference(start).inMilliseconds / 1000;
           if (elSec >= 1) {
-            final kbPerSec = rx.chunkLen > 0
-                ? _ingested * rx.chunkLen / 1024 / elSec
-                : null;
+            final kbPerSec =
+                chunkLen > 0 ? _ingested * chunkLen / 1024 / elSec : null;
             rateTxt = ' · ≈${(_ingested / elSec).toStringAsFixed(1)} codes/s'
                 '${kbPerSec != null ? ' · ≈${kbPerSec.toStringAsFixed(1)} KB/s' : ''}';
           }
         }
         setState(() {
-          _status =
-              'Scanning… ${(rx.progress * 100).toStringAsFixed(0)}% '
+          _status = 'Scanning… ${(p * 100).toStringAsFixed(0)}% '
               '($_framesScanned frames$rateTxt)';
+          // Long-transfer warning: once a few percent is in, extrapolate
+          // the total time; past ~30 s, tell the user to keep scanning.
+          if (start != null && p > 0.02 && _warning == null) {
+            final elapsedSec = now.difference(start).inMilliseconds / 1000;
+            final totalSec = elapsedSec / p;
+            if (totalSec > 30) {
+              final est = totalSec >= 60
+                  ? '${(totalSec / 60).toStringAsFixed(1)} min'
+                  : '${totalSec.round()} s';
+              _warning = 'Large transfer — roughly $est total. '
+                  'Keep the camera steady and the phone awake.';
+            }
+          }
         });
-      }
-    } on Object catch (e) {
-      _setStatus('Decode error: $e');
+        break;
+      case 'complete':
+        _frameBusy = false;
+        _onCompleteData(m['data'] as Uint8List?, m['name'] as String?);
+        break;
+      case 'error':
+        _frameBusy = false;
+        _setStatus('Decode error: ${m['message']}');
+        break;
     }
   }
 
-  void _onComplete(VqrReceiver rx) {
-    // The sender may have encoded its file name into the transfer; propose it
-    // in the save dialog (fall back to a guessed name when it did not).
-    final suggested = _sanitizeFileName(rx.filename);
-    final data = rx.takeData();
+  /// Transfer complete: the worker took the data out of the native receiver
+  /// and sent it over. The sender may have encoded a file name into the
+  /// transfer; propose it in the save dialog (fall back to a guessed name).
+  void _onCompleteData(Uint8List? data, String? suggestedRaw) {
+    final suggested = _sanitizeFileName(suggestedRaw);
     if (data == null) {
       _setStatus('Transfer completed but no data was returned.');
       return;
@@ -363,12 +419,22 @@ class _ReceivePageState extends State<ReceivePage> {
         await camera.dispose();
       } on Object catch (_) {}
     }
-    final rx = _rx;
-    _rx = null;
-    if (rx != null) {
+    // Stop the decode worker: it frees the native receiver itself and exits
+    // once its ports are closed.
+    final control = _workerControl;
+    _workerControl = null;
+    _frameSend = null;
+    _workerReady = false;
+    _frameBusy = false;
+    if (control != null) {
       try {
-        rx.dispose();
+        control.send(<String, Object?>{'type': 'stop'});
       } on Object catch (_) {}
+    }
+    final out = _workerOut;
+    _workerOut = null;
+    if (out != null) {
+      out.close();
     }
     // Refresh the button/preview immediately — without this the UI keeps
     // showing STOP SCAN and a preview of a disposed controller.
@@ -475,8 +541,14 @@ class _ReceivePageState extends State<ReceivePage> {
                 ],
                 selected: {_channels},
                 showSelectedIcon: false,
-                onSelectionChanged: (s) =>
-                    setState(() => _channels = s.first),
+                onSelectionChanged: (s) {
+                  setState(() => _channels = s.first);
+                  // Live-update the worker's ingestion width.
+                  try {
+                    _workerControl?.send(
+                        <String, Object?>{'type': 'channels', 'n': _channels});
+                  } on Object catch (_) {}
+                },
               ),
             ],
           ),
@@ -526,4 +598,95 @@ class _ReceivePageState extends State<ReceivePage> {
       ),
     );
   }
+}
+/// Decode worker isolate: owns the [VqrReceiver] and does ALL per-frame work
+/// (Y-plane extraction + native multi-code decode), off the UI isolate.
+///
+/// Why one worker and not a pool of decoders: the native receiver is a
+/// sequential fountain-decoding state machine — not thread-safe and not
+/// shareable across workers — and QR detection inside a single frame is
+/// already fast native code. The bottleneck was that everything ran on the
+/// UI isolate (freezing the app and backing up the camera queue). One
+/// worker + drop-oldest handoff (UI side) keeps latency minimal; frames are
+/// fresh views of the same animation, so a queue of stale frames only adds
+/// delay.
+void _receiveWorker(Map<Object?, Object?> args) {
+  final out = args['out'] as SendPort;
+  final control = ReceivePort();
+  final frames = ReceivePort();
+  out.send(<String, Object?>{
+    'type': 'ready',
+    'control': control.sendPort,
+    'frames': frames.sendPort,
+  });
+
+  VqrReceiver? rx;
+  try {
+    rx = VqrReceiver(scheme: Scheme.fast);
+  } on Object catch (e) {
+    out.send(<String, Object?>{'type': 'error', 'message': '$e'});
+    control.close();
+    frames.close();
+    return;
+  }
+
+  var channels = (args['channels'] as int? ?? 1).clamp(1, 4);
+  var scanned = 0;
+  var ingested = 0;
+
+  frames.listen((dynamic msg) {
+    final r = rx;
+    if (r == null || msg is! Map) return;
+    final m = Map<Object?, Object?>.from(msg);
+    PushResult result;
+    try {
+      final gray = extractYPlane(
+        bytes: m['px'] as Uint8List,
+        width: m['w'] as int,
+        height: m['h'] as int,
+        rowStride: m['stride'] as int,
+        pixelStride: m['ps'] as int,
+      );
+      scanned++;
+      result = r.pushGrayMulti(m['w'] as int, m['h'] as int, gray, channels);
+      if (result != PushResult.skipped) ingested++;
+    } on Object catch (e) {
+      out.send(<String, Object?>{'type': 'error', 'message': '$e'});
+      return;
+    }
+    if (result == PushResult.complete) {
+      // Take the payload out here (the receiver lives in this isolate) and
+      // hand it to the UI once.
+      final name = r.filename;
+      final data = r.takeData();
+      out.send(
+          <String, Object?>{'type': 'complete', 'data': data, 'name': name});
+      r.dispose();
+      rx = null;
+      return;
+    }
+    out.send(<String, Object?>{
+      'type': 'progress',
+      'scanned': scanned,
+      'ingested': ingested,
+      'progress': r.progress,
+      'chunkLen': r.chunkLen,
+    });
+  });
+
+  control.listen((dynamic msg) {
+    if (msg is! Map) return;
+    if (msg['type'] == 'channels') {
+      channels = (msg['n'] as int).clamp(1, 4);
+      return;
+    }
+    if (msg['type'] == 'stop') {
+      // Clean shutdown: free the native receiver and close both ports; the
+      // isolate exits when its event loop drains.
+      rx?.dispose();
+      rx = null;
+      frames.close();
+      control.close();
+    }
+  });
 }
