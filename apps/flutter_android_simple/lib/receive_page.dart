@@ -632,7 +632,11 @@ void _receiveWorker(Map<Object?, Object?> args) {
 
   var channels = (args['channels'] as int? ?? 1).clamp(1, 4);
   var scanned = 0;
+  /// Total NEW codes ingested (not frames): a single multi-code frame
+  /// contributes up to `channels` codes, so counting frames underreported
+  /// the 4-channel rate by 4x.
   var ingested = 0;
+  var lastChunks = 0;
 
   frames.listen((dynamic msg) {
     final r = rx;
@@ -649,7 +653,13 @@ void _receiveWorker(Map<Object?, Object?> args) {
       );
       scanned++;
       result = r.pushGrayMulti(m['w'] as int, m['h'] as int, gray, channels);
-      if (result != PushResult.skipped) ingested++;
+      // Delta of the receiver's unique-chunk counter = codes actually
+      // ingested by THIS frame (duplicates don't move it).
+      final chunks = r.receivedChunks;
+      if (chunks > lastChunks) {
+        ingested += chunks - lastChunks;
+        lastChunks = chunks;
+      }
     } on Object catch (e) {
       out.send(<String, Object?>{'type': 'error', 'message': '$e'});
       return;

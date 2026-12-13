@@ -378,7 +378,10 @@ class _SendPageState extends State<SendPage> {
   int _channelFrame(int c) {
     final fc = _frameCount;
     if (_channels == 1 || _frame < fc) {
-      return (_frame + (fc * c) ~/ _channels) % fc;
+      // Round (not truncate) the phase offset: with a short loop, integer
+      // division could give two channels the SAME offset (e.g. fc=5, N=4 →
+      // 0,1,1,2) and they would flash duplicate chunks side by side.
+      return (_frame + (fc * c / _channels).round()) % fc;
     }
     final perms = _channelPerm;
     if (perms == null ||
