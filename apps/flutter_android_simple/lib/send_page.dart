@@ -270,8 +270,12 @@ class _SendPageState extends State<SendPage> {
         // Pre-decode every frame before animating (see [_decodeFrames]):
         // per-tick PNG decoding is what stalls High/Very-high playback —
         // but only when the decoded frames fit the memory budget. Huge
-        // transfers fall back to on-demand Image.memory decoding.
-        final estBytes = count * _decodeMaxWidth * _decodeMaxWidth * 4;
+        // transfers fall back to on-demand Image.memory decoding. The
+        // estimate uses the real frame size (IHDR), capped at the decode
+        // width, so small densities stay well under budget.
+        final fw = _pngWidth(frames.first);
+        final dw = fw > _decodeMaxWidth ? _decodeMaxWidth : fw;
+        final estBytes = count * dw * dw * 4;
         if (estBytes <= _preDecodeBudgetBytes) {
           unawaited(_decodeFrames(frames).then((images) {
             if (!mounted || gen != _encodeGen) {
@@ -317,13 +321,36 @@ class _SendPageState extends State<SendPage> {
       List.generate(offsets.length - 1,
           (i) => Uint8List.sublistView(buffer, offsets[i], offsets[i + 1]));
 
+  /// Measured playback rate (EMA of the real tick interval) — a diagnostic
+  /// for "the animation slows down" reports: if this drifts under the target
+  /// fps, the UI thread is the bottleneck (raster/GC/thermal), not the timer.
+  double? _lastTickMs;
+  double _actualFps = 0;
+
   void _startAnimation() {
     _stopAnimation();
+    _lastTickMs = null;
+    _actualFps = 0;
     // Fast mode animates at the selected rate (15/30/60); robust mode
     // keeps the ~12 fps default.
     final intervalMs = (1000 ~/ (_fastMode ? _fastFps : 12)).clamp(8, 200);
     _timer = Timer.periodic(Duration(milliseconds: intervalMs), (_) {
       if (!mounted || _frameCount == 0) return;
+      final now = DateTime.now().millisecondsSinceEpoch.toDouble();
+      final last = _lastTickMs;
+      // Burst guard: after the UI thread was blocked, Timer callbacks can
+      // arrive back-to-back; skip any tick coming sooner than the interval
+      // so the animation never runs faster than the selected fps (60 stays
+      // 60, never above).
+      if (last != null && now - last < intervalMs * 0.75) return;
+      if (last != null) {
+        final dt = now - last;
+        if (dt > 0) {
+          final inst = 1000 / dt;
+          _actualFps = _actualFps <= 0 ? inst : _actualFps * 0.8 + inst * 0.2;
+        }
+      }
+      _lastTickMs = now;
       setState(() {
         _frame++;
         // From the second loop on, reshuffle each channel's frame order at
@@ -431,15 +458,22 @@ class _SendPageState extends State<SendPage> {
     _decoded = null;
   }
 
-  /// Largest decode width for pre-decoded frames. Native sizes are ~1100 px
-  /// at Very-high density; capping keeps the decoded-frame memory bounded
-  /// while staying well above what the phone screen shows.
-  static const int _decodeMaxWidth = 1024;
+  /// Largest decode width for pre-decoded frames. Native sizes run ~340 px
+  /// (Tiny) to ~1110 px (Very high) at the default scale; capping keeps the
+  /// decoded-frame memory bounded while staying well above what the phone
+  /// screen shows (~4 px per QR module even at the cap).
+  static const int _decodeMaxWidth = 768;
 
   /// Pre-decode only when the estimated decoded-frame memory stays under
-  /// this budget (~192 MB); larger transfers fall back to on-demand
-  /// Image.memory decoding so the image cache can bound memory.
-  static const int _preDecodeBudgetBytes = 192 * 1024 * 1024;
+  /// this budget (~320 MB, fine on 4-8 GB phones for the duration of a
+  /// transfer); larger transfers fall back to on-demand Image.memory
+  /// decoding so the image cache can bound memory.
+  static const int _preDecodeBudgetBytes = 320 * 1024 * 1024;
+
+  /// PNG width from the IHDR header (bytes 16-19, big-endian). Frames are
+  /// square, so this gives the exact decoded memory per frame.
+  static int _pngWidth(Uint8List png) =>
+      (png[16] << 24) | (png[17] << 16) | (png[18] << 8) | png[19];
 
   /// Decode every PNG frame into a [ui.Image] BEFORE animating.
   ///
@@ -512,6 +546,23 @@ class _SendPageState extends State<SendPage> {
     if (mounted) setState(() => _status = s);
   }
 
+  /// An encoding option changed: stop any running loop and drop the encoded
+  /// preview (it was produced with the old settings). Nothing re-encodes or
+  /// sends until START is pressed.
+  void _invalidatePreview() {
+    _stopAnimation();
+    _disposeDecoded();
+    _frames = null;
+    _frameCount = 0;
+    _channelPerm = null;
+    _lastTickMs = null;
+    _actualFps = 0;
+    _updateWakelock();
+    if (_payload != null) {
+      _setStatus('Settings updated — press START to send.');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final images = _decoded;
@@ -523,12 +574,17 @@ class _SendPageState extends State<SendPage> {
     final png = _frameCount > 0 && images == null && frames != null
         ? frames[_frame % _frameCount]
         : null;
+    // While encoding or animating, collapse the option menus (load/compress,
+    // mode, density, fps, channels) so the QR stage gets the whole screen.
+    // The start/stop row and the status line stay visible.
+    final busy = _preparing || _animating;
 
     return Padding(
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (!busy) ...[
           Row(
             children: [
               Expanded(
@@ -549,13 +605,8 @@ class _SendPageState extends State<SendPage> {
                   onChanged: _preparing
                       ? null
                       : (v) {
-                          _stopAnimation();
                           setState(() => _compress = v);
-                          if (_payload != null) {
-                            // Re-encode immediately so the preview matches
-                            // the toggle (runs in the background isolate).
-                            _start();
-                          }
+                          _invalidatePreview();
                         },
                 ),
               ),
@@ -576,12 +627,8 @@ class _SendPageState extends State<SendPage> {
                 onSelectionChanged: _preparing
                     ? null
                     : (s) {
-                        _stopAnimation();
                         setState(() => _fastMode = s.first);
-                        if (_payload != null) {
-                          // Re-encode immediately so the preview matches.
-                          _start();
-                        }
+                        _invalidatePreview();
                       },
               ),
               const SizedBox(width: 12),
@@ -614,12 +661,8 @@ class _SendPageState extends State<SendPage> {
                     onSelectionChanged: _preparing
                         ? null
                         : (s) {
-                            _stopAnimation();
                             setState(() => _fastDensity = s.first);
-                            if (_payload != null) {
-                              // Re-encode immediately so the preview matches.
-                              _start();
-                            }
+                            _invalidatePreview();
                           },
                   ),
                 ),
@@ -641,12 +684,8 @@ class _SendPageState extends State<SendPage> {
                   onSelectionChanged: _preparing
                       ? null
                       : (s) {
-                          _stopAnimation();
                           setState(() => _fastFps = s.first);
-                          if (_payload != null) {
-                            // Re-encode immediately so the preview matches.
-                            _start();
-                          }
+                          _invalidatePreview();
                         },
                 ),
                 const SizedBox(width: 12),
@@ -700,6 +739,7 @@ class _SendPageState extends State<SendPage> {
             const SizedBox(height: 8),
             WarningBanner(text: _warning!),
           ],
+          ], // end of the collapsible option menus
           const SizedBox(height: 8),
           Row(
             children: [
@@ -709,7 +749,10 @@ class _SendPageState extends State<SendPage> {
                       ? () => _abortEncode(userCancelled: true) // CANCEL
                       : (_animating
                           ? () {
-                              _stopAnimation();
+                              // setState so the option menus come back and
+                              // the button flips to START (without it the
+                              // tree still thinks we are animating).
+                              setState(_stopAnimation);
                               _updateWakelock();
                             }
                           : _start),
@@ -760,6 +803,16 @@ class _SendPageState extends State<SendPage> {
                               style: TextStyle(color: Colors.grey)),
             ),
           ),
+          if (_animating && _actualFps > 0)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                'actual ~${_actualFps.toStringAsFixed(0)} fps'
+                ' (target ${_fastMode ? _fastFps : 12})',
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
           if (_status.isNotEmpty && !_preparing)
             Padding(
               padding: const EdgeInsets.only(top: 8),
