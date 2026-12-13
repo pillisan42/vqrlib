@@ -281,8 +281,8 @@ public final class VqrDemoApp extends Application {
             schemeBox.getSelectionModel().select(Scheme.FAST);
             modeBox.getItems().setAll("Robust", "Fast (fast_qr)");
             modeBox.getSelectionModel().select("Robust");
-            densityBox.getItems().setAll("Tiny", "Medium", "High", "Very high");
-            densityBox.getSelectionModel().select("Very high");
+            densityBox.getItems().setAll("Tiny", "Med", "High", "V.high", "Max");
+            densityBox.getSelectionModel().select("Max");
             fastFpsBox.getItems().setAll(15, 30, 60);
             fastFpsBox.getSelectionModel().select(60);
             channelsBox.getItems().setAll(1, 2, 4);
@@ -650,14 +650,17 @@ public final class VqrDemoApp extends Application {
             return "Fast (fast_qr)".equals(modeBox.getValue());
         }
 
-        /** Fast-mode payload per code: Tiny ~150 B (v8), Medium ~400 B (v13),
-         *  High ~800 B (v20), Very high ~2930 B (v40, the EC-L maximum). */
+        /** Fast-mode payload per code: Tiny ~150 B (v8), Med ~400 B (v13),
+         *  High ~800 B (v20), V.high ~1700 B (v30 — the phone-camera sweet
+         *  spot), Max ~2930 B (v40, the EC-L maximum). Labels match the
+         *  Flutter senders (Tiny/Med/High/V.high/Max). */
         private int fastChunkLen() {
             switch (densityBox.getValue()) {
                 case "Tiny": return 150;
-                case "Medium": return 400;
+                case "Med": return 400;
                 case "High": return 800;
-                default: return 2930;   // Very high
+                case "V.high": return 1700;
+                default: return 2930;   // Max
             }
         }
 

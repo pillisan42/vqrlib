@@ -34,14 +34,73 @@ fn clear_error() {
     LAST_ERROR.with(|e| *e.borrow_mut() = None);
 }
 
+/// Panic log file: `$VQR_PANIC_LOG` when set, else `<temp>/vqrlib-panic.log`.
+fn panic_log_path() -> std::path::PathBuf {
+    std::env::var_os("VQR_PANIC_LOG")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("vqrlib-panic.log"))
+}
+
+/// Installs a process-wide panic hook that APPENDS every panic (message +
+/// location + epoch seconds) to a log file, in addition to the usual stderr
+/// output.
+///
+/// Why: a Flutter GUI app has no console, so the default hook's stderr output
+/// is invisible — contained panics the app recovers from leave no trace, and
+/// hard crashes (double panic, abort) leave no evidence. With this hook, every
+/// Rust panic leaves persistent evidence in `panic_log_path()`.
+///
+/// Called (cheaply, via `Once`) from every guarded FFI entry point, so it is
+/// in place before any vqrlib code can run.
+fn ensure_panic_hook() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        std::panic::set_hook(Box::new(|info| {
+            let location = info
+                .location()
+                .map(|l| format!("{}:{}", l.file(), l.line()))
+                .unwrap_or_else(|| "<unknown location>".to_string());
+            let payload = info.payload();
+            let msg = payload
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "<non-string panic payload>".to_string());
+            let secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let line = format!("[{secs}] PANIC at {location}: {msg}\n");
+            // Keep the standard stderr behavior for console hosts.
+            eprint!("{line}");
+            // Persistent evidence for GUI hosts (no console).
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(panic_log_path())
+            {
+                use std::io::Write;
+                let _ = f.write_all(line.as_bytes());
+            }
+        }));
+    });
+}
+
 /// Runs `body`, converting a panic into `$err` and an `Err` into `-1`/`NULL`.
 macro_rules! guard {
     ($err:expr, $body:expr) => {
-        match std::panic::catch_unwind(AssertUnwindSafe(|| $body)) {
-            Ok(v) => v,
-            Err(_) => {
-                set_error("panic inside vqrlib (see host stderr for the panic message)");
-                return $err;
+        // Block form: the macro expands to an expression, and the hook call
+        // is a statement.
+        {
+            ensure_panic_hook();
+            match std::panic::catch_unwind(AssertUnwindSafe(|| $body)) {
+                Ok(v) => v,
+                Err(_) => {
+                    set_error(
+                        "panic inside vqrlib (details in vqrlib-panic.log, temp dir)",
+                    );
+                    return $err;
+                }
             }
         }
     };
@@ -50,15 +109,22 @@ macro_rules! guard {
 /// Result-returning guard: maps `Err(e)` to the error string and returns `$err`.
 macro_rules! guard_res {
     ($err:expr, $body:expr) => {
-        match std::panic::catch_unwind(AssertUnwindSafe($body)) {
-            Ok(Ok(v)) => v,
-            Ok(Err(e)) => {
-                set_error(e);
-                return $err;
-            }
-            Err(_) => {
-                set_error("panic inside vqrlib (see host stderr for the panic message)");
-                return $err;
+        // Block form: the macro expands to an expression, and the hook call
+        // is a statement.
+        {
+            ensure_panic_hook();
+            match std::panic::catch_unwind(AssertUnwindSafe($body)) {
+                Ok(Ok(v)) => v,
+                Ok(Err(e)) => {
+                    set_error(e);
+                    return $err;
+                }
+                Err(_) => {
+                    set_error(
+                        "panic inside vqrlib (details in vqrlib-panic.log, temp dir)",
+                    );
+                    return $err;
+                }
             }
         }
     };
@@ -1060,5 +1126,34 @@ mod capture_ffi {
     pub unsafe extern "C" fn vqr_capture_list_cameras(_len: *mut usize) -> *mut u8 {
         set_error("capture sources are not compiled into this build");
         std::ptr::null_mut()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The panic hook must leave persistent evidence: a GUI host has no
+    /// console, so a panic that is not written somewhere durable is lost.
+    #[test]
+    fn panic_hook_appends_to_log_file() {
+        ensure_panic_hook();
+        let log = std::env::temp_dir()
+            .join(format!("vqr-panic-hook-test-{}.log", std::process::id()));
+        let _ = std::fs::remove_file(&log);
+        std::env::set_var("VQR_PANIC_LOG", &log);
+
+        let _ = std::panic::catch_unwind(|| panic!("hook test panic"));
+
+        let contents = std::fs::read_to_string(&log).unwrap_or_default();
+        let _ = std::fs::remove_file(&log);
+        assert!(
+            contents.contains("hook test panic"),
+            "log file missing the panic message: {contents:?}"
+        );
+        assert!(
+            contents.contains("PANIC at"),
+            "log file missing the panic location: {contents:?}"
+        );
     }
 }
