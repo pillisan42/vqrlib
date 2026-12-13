@@ -15,7 +15,8 @@ use jni::sys::{jboolean, jbyteArray, jfloat, jint, jlong, jstring, JNI_FALSE, JN
 use jni::JNIEnv;
 
 use vqrlib_core::{
-    DecodeConfig, EncodeConfig, ErrorCorrectionLevel, QrBackend, Receiver, Scheme, Sender,
+    scan_gray_grid, scan_gray_multi, DecodeConfig, EncodeConfig, ErrorCorrectionLevel, QrBackend,
+    Receiver, Scheme, Sender,
 };
 
 #[cfg(feature = "capture")]
@@ -165,6 +166,71 @@ pub extern "system" fn Java_org_vqrlib_VqrLib_nativeDecodeGifFile(
     });
 
     jni_guard!(env, std::ptr::null_mut(), || to_java_bytes(&mut env, &payload))
+}
+
+/// Layout-aware scan: splits the image into a `cols` x `rows` grid at the
+/// midlines, scans every cell as a single-code image, and returns the union
+/// of wire frames found — packed as `[u32 len][frame bytes]...` (little
+/// endian), the same format as the Dart FFI `vqr_scan_gray_grid`.
+///
+/// Multi-channel senders that lay codes out in a grid (2x2 for four) defeat
+/// the whole-image multi-code detector, while per-cell single-code scans
+/// recover all of them.
+#[no_mangle]
+pub extern "system" fn Java_org_vqrlib_VqrLib_nativeScanGrayGrid(
+    mut env: JNIEnv,
+    _class: JClass,
+    pixels: JByteArray,
+    width: jint,
+    height: jint,
+    cols: jint,
+    rows: jint,
+    max_per_cell: jint,
+) -> jbyteArray {
+    jni_guard!(env, std::ptr::null_mut(), || {
+        let buf = unsafe { to_vec(&env, pixels) }?;
+        let frames = scan_gray_grid(
+            width as u32,
+            height as u32,
+            &buf,
+            cols.max(1) as usize,
+            rows.max(1) as usize,
+            max_per_cell.max(1) as usize,
+        );
+        let total = frames.iter().map(|f| 4 + f.len()).sum::<usize>();
+        let mut out = Vec::with_capacity(total);
+        for f in &frames {
+            out.extend_from_slice(&(f.len() as u32).to_le_bytes());
+            out.extend_from_slice(f);
+        }
+        to_java_bytes(&mut env, &out)
+    })
+}
+
+/// Detection-only whole-frame scan: returns the wire frames of every QR code
+/// detected AND decoded in the image (up to `max_codes`), packed as
+/// `[u32 len][frame bytes]...` — same format as nativeScanGrayGrid.
+#[no_mangle]
+pub extern "system" fn Java_org_vqrlib_VqrLib_nativeScanGrayMulti(
+    mut env: JNIEnv,
+    _class: JClass,
+    pixels: JByteArray,
+    width: jint,
+    height: jint,
+    max_codes: jint,
+) -> jbyteArray {
+    jni_guard!(env, std::ptr::null_mut(), || {
+        let buf = unsafe { to_vec(&env, pixels) }?;
+        let frames =
+            scan_gray_multi(width as u32, height as u32, &buf, max_codes.max(1) as usize)?;
+        let total = frames.iter().map(|f| 4 + f.len()).sum::<usize>();
+        let mut out = Vec::with_capacity(total);
+        for f in &frames {
+            out.extend_from_slice(&(f.len() as u32).to_le_bytes());
+            out.extend_from_slice(f);
+        }
+        to_java_bytes(&mut env, &out)
+    })
 }
 
 /// Lists available webcam identifiers, newline separated. Empty string when the

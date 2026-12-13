@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
@@ -264,24 +265,60 @@ class _SendPageState extends State<SendPage> {
   /// need a bounded height (they live in a ListView card), hence the fixed
   /// 320 px box with Expanded rows/columns inside.
   ///
-  /// IMPORTANT: channels go in ONE row — never a 2×2 grid. rqrr's
-  /// multi-code detector fails on two-row layouts (a 2×2 grid decodes
-  /// ~1 of 4 codes) while a single row decodes all of them perfectly
-  /// (verified at every code scale, 2-16 px/module).
+  /// 2 channels → one row; 4 channels → a 2×2 grid with DASHED separators.
+  /// A 2×2 grid defeats rqrr's whole-image multi-code detector (~1 of 4
+  /// codes decode) — the RECEIVER therefore scans it as a grid of
+  /// single-code cells (`scanGrayGrid`, see receive_worker). The dashes
+  /// mark the cell boundaries for the receiver's midline split and for
+  /// aiming; they live in the gap strip only, never on the codes.
   Widget _channelGrid() {
     if (_channels == 1) return _qrAt(0);
-    return SizedBox(
-      height: 320,
-      child: Row(
-        children: [
-          for (var i = 0; i < _channels; i++) ...[
-            if (i > 0) const SizedBox(width: 8),
-            Expanded(child: _qrAt(i)),
+    const gap = 28.0;
+    if (_channels == 2) {
+      return SizedBox(
+        height: 320,
+        child: Row(
+          children: [
+            Expanded(child: _qrAt(0)),
+            _DashSeparator(vertical: true, length: 320, gap: gap),
+            Expanded(child: _qrAt(1)),
           ],
-        ],
-      ),
+        ),
+      );
+    }
+    // 4 channels → 2×2 grid. Fixed height: the card lives in a ListView,
+    // which hands out unbounded height; cells are width-constrained.
+    const boxH = 640.0;
+    return SizedBox(
+      height: boxH,
+      child: LayoutBuilder(builder: (context, c) {
+        final cell = math.max(
+            0.0, math.min((c.maxWidth - gap) / 2, (boxH - gap) / 2));
+        final gridW = cell * 2 + gap;
+        return Center(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Row(mainAxisSize: MainAxisSize.min, children: [
+              _qrCell(0, cell),
+              _DashSeparator(vertical: true, length: cell, gap: gap),
+              _qrCell(1, cell),
+            ]),
+            _DashSeparator(vertical: false, length: gridW, gap: gap),
+            Row(mainAxisSize: MainAxisSize.min, children: [
+              _qrCell(2, cell),
+              _DashSeparator(vertical: true, length: cell, gap: gap),
+              _qrCell(3, cell),
+            ]),
+          ]),
+        );
+      }),
     );
   }
+
+  Widget _qrCell(int i, double size) => SizedBox(
+        width: size,
+        height: size,
+        child: _qrAt(i),
+      );
 
   /// User-initiated stop (the Stop button). [dispose] does the same cleanup
   /// without setState.
@@ -554,4 +591,80 @@ class _SendPageState extends State<SendPage> {
       ],
     );
   }
+}
+
+/// Dashed separator drawn in the gap between channel codes.
+///
+/// Two jobs: (1) marks the cell boundary for the receiver's grid split
+/// (`scanGrayGrid` splits at the midlines — the dashes sit exactly there),
+/// and (2) gives the user a visual guide for aiming the camera. The dashes
+/// live in the gap strip only — never on the codes — which is what keeps
+/// them from interfering with QR detection (verified in Rust: dashed 2×2 +
+/// per-cell single-code scans decode 4/4 at every code scale).
+class _DashSeparator extends StatelessWidget {
+  const _DashSeparator(
+      {required this.vertical, required this.length, required this.gap});
+
+  final bool vertical;
+  final double length;
+  final double gap;
+
+  static const double thickness = 2;
+  static const double on = 10;
+  static const double off = 6;
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      size: vertical ? Size(gap, length) : Size(length, gap),
+      painter: _DashPainter(
+        vertical: vertical,
+        length: length,
+        gap: gap,
+        color: Theme.of(context).colorScheme.onSurface,
+      ),
+    );
+  }
+}
+
+class _DashPainter extends CustomPainter {
+  const _DashPainter({
+    required this.vertical,
+    required this.length,
+    required this.gap,
+    required this.color,
+  });
+
+  final bool vertical;
+  final double length;
+  final double gap;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()..color = color;
+    final half = _DashSeparator.thickness / 2;
+    final cross = vertical ? size.width / 2 : size.height / 2;
+    var pos = 0.0;
+    var on = true;
+    while (pos < length) {
+      final seg = on ? _DashSeparator.on : _DashSeparator.off;
+      final end = (pos + seg).clamp(0.0, length);
+      if (on) {
+        final rect = vertical
+            ? Rect.fromLTRB(cross - half, pos, cross + half, end)
+            : Rect.fromLTRB(pos, cross - half, end, cross + half);
+        canvas.drawRect(rect, paint);
+      }
+      pos = end;
+      on = !on;
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _DashPainter old) =>
+      old.vertical != vertical ||
+      old.length != length ||
+      old.gap != gap ||
+      old.color != color;
 }

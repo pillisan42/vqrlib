@@ -20,10 +20,12 @@ import javafx.scene.paint.Color;
 import javafx.scene.layout.ColumnConstraints;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
+import javafx.scene.layout.Pane;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
+import javafx.scene.shape.Line;
 
 import atlantafx.base.controls.Card;
 import atlantafx.base.theme.Styles;
@@ -396,8 +398,9 @@ public final class VqrDemoApp extends Application {
                 channelViews[k].setPreserveRatio(true);
             }
             channelGrid = new GridPane();
-            channelGrid.setHgap(10);
-            channelGrid.setVgap(10);
+            // Gaps are 0: the dashed separator Panes occupy the gap strips.
+            channelGrid.setHgap(0);
+            channelGrid.setVgap(0);
             channelGrid.setAlignment(Pos.CENTER);
             applyChannels();
             StackPane imgBox = new StackPane(channelGrid);
@@ -674,14 +677,67 @@ public final class VqrDemoApp extends Application {
             channelGrid.getColumnConstraints().clear();
             channelGrid.getRowConstraints().clear();
             channelGrid.getChildren().clear();
-            int cols = n >= 4 ? 2 : n;
             double fit = n >= 4 ? 230 : (n == 2 ? 250 : 460);
-            for (int k = 0; k < n; k++) {
-                ImageView v = channelViews[k];
-                v.setFitWidth(fit);
-                channelGrid.add(v, k % cols, k / cols);
+            if (n <= 1) {
+                channelViews[0].setFitWidth(460);
+                channelGrid.add(channelViews[0], 0, 0);
+                showFrame(frameIndex);
+                return;
+            }
+            // 4 codes → a 2×2 grid, 2 codes → one row, separated by DASHED
+            // lines: the receiver scans the grid cell-by-cell
+            // (VqrLib.scanGrayGrid) — a whole-image multi-code scan only
+            // decodes ~1 of the 4 two-row codes. The dashes mark the cell
+            // boundaries (the receiver splits at the midlines) and live in
+            // the gap strip only, never on the codes.
+            if (n == 2) {
+                channelViews[0].setFitWidth(fit);
+                channelViews[1].setFitWidth(fit);
+                channelGrid.add(channelViews[0], 0, 0);
+                channelGrid.add(dashedSeparator(true, fit), 1, 0);
+                channelGrid.add(channelViews[1], 2, 0);
+            } else {
+                for (int k = 0; k < 4; k++) channelViews[k].setFitWidth(fit);
+                channelGrid.add(channelViews[0], 0, 0);
+                channelGrid.add(dashedSeparator(true, fit), 1, 0);
+                channelGrid.add(channelViews[1], 2, 0);
+                channelGrid.add(dashedSeparator(false, fit * 2 + 28), 0, 1, 3, 1);
+                channelGrid.add(channelViews[2], 0, 2);
+                channelGrid.add(dashedSeparator(true, fit), 1, 2);
+                channelGrid.add(channelViews[3], 2, 2);
             }
             showFrame(frameIndex);
+        }
+
+        /**
+         * A dashed separator for the channel grid: 2px-wide dark line,
+         * 10-on/6-off dashes, inside a 28px gap strip (wide enough for the
+         * receiver's midline split tolerance). The Pane wrapper pins the
+         * node size so the GridPane reserves the full strip.
+         */
+        private static Pane dashedSeparator(boolean vertical, double length) {
+            final double gap = 28;
+            Line l = vertical
+                    ? new Line(gap / 2, 0, gap / 2, length)
+                    : new Line(0, gap / 2, length, gap / 2);
+            l.setStroke(Color.web("#222222"));
+            l.setStrokeWidth(2);
+            l.getStrokeDashArray().setAll(10.0, 6.0);
+            Pane p = new Pane(l);
+            if (vertical) {
+                p.setMinWidth(gap);
+                p.setPrefWidth(gap);
+                p.setMaxWidth(gap);
+                p.setMinHeight(length);
+                p.setPrefHeight(length);
+            } else {
+                p.setMinWidth(length);
+                p.setPrefWidth(length);
+                p.setMinHeight(gap);
+                p.setPrefHeight(gap);
+                p.setMaxHeight(gap);
+            }
+            return p;
         }
 
         /** Shows frame {@code idx} on every visible channel, phase-shifted. */
@@ -690,7 +746,11 @@ public final class VqrDemoApp extends Application {
             int n = channelsBox.getValue() == null ? 1 : channelsBox.getValue();
             int len = frames.length;
             for (int k = 0; k < n; k++) {
-                channelViews[k].setImage(frames[(idx + k * len / n) % len]);
+                // Round (not truncate) the phase offset: with a short loop,
+                // integer division could give two channels the SAME offset
+                // and they would flash duplicate chunks side by side.
+                int shift = (int) Math.round(k * (len / (double) n));
+                channelViews[k].setImage(frames[(idx + shift) % len]);
             }
         }
 
@@ -1030,9 +1090,31 @@ public final class VqrDemoApp extends Application {
 
                 PushResult r;
                 try {
-                    r = maxCodes > 1
-                            ? rx.pushGrayMulti(frame.width(), frame.height(), frame.pixels(), maxCodes)
-                            : rx.pushGray(frame.width(), frame.height(), frame.pixels());
+                    if (maxCodes > 1) {
+                        // Multi-channel senders lay codes out in a grid
+                        // (2×2 for four) that DEFEATS the whole-image
+                        // multi-code detector — scan a grid of single-code
+                        // cells instead. If the split comes up short of the
+                        // expected count, also do a whole-frame pass: it
+                        // covers layouts that don't match the split.
+                        int cols = 2;
+                        int rows = maxCodes == 4 ? 2 : 1;
+                        List<byte[]> wires = new ArrayList<>(VqrLib.scanGrayGrid(
+                                frame.pixels(), frame.width(), frame.height(),
+                                cols, rows, 1));
+                        if (wires.size() < maxCodes) {
+                            wires.addAll(VqrLib.scanGrayMulti(
+                                    frame.pixels(), frame.width(), frame.height(),
+                                    maxCodes));
+                        }
+                        r = PushResult.SKIPPED;
+                        for (byte[] w : wires) {
+                            r = rx.pushWire(w);
+                            if (r == PushResult.COMPLETE) break;
+                        }
+                    } else {
+                        r = rx.pushGray(frame.width(), frame.height(), frame.pixels());
+                    }
                 } catch (VqrException ex) {    // e.g. transient decode hiccup
                     // L-14: this frame never got evaluated, so it is NOT counted
                     // as scanned — it is counted as a decode error instead.

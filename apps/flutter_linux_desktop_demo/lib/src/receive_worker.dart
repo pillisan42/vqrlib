@@ -220,9 +220,28 @@ void _recvEntry(SendPort ui) {
       }
 
       framesPushed++;
-      final result = maxCodes > 1
-          ? r.pushGrayMulti(frame.width, frame.height, frame.bytes, maxCodes)
-          : r.pushGray(frame.width, frame.height, frame.bytes);
+      // Ingestion: multi-channel senders lay codes out in a grid (2×2 for
+      // four) that DEFEATS the whole-image multi-code detector — so scan a
+      // grid of single-code cells instead (scanGrayGrid). If the split comes
+      // up short of the expected count, also do a whole-frame pass: it
+      // covers layouts that don't match the split and picks up whatever the
+      // misaligned split missed. Single channel: plain whole-frame push.
+      PushResult result = PushResult.skipped;
+      if (maxCodes > 1) {
+        final cols = 2;
+        final rows = maxCodes == 4 ? 2 : 1;
+        var wires = scanGrayGrid(frame.bytes, frame.width, frame.height,
+            cols: cols, rows: rows);
+        if (wires.length < maxCodes) {
+          wires = <Uint8List>[...wires, ...scanGrayMulti(frame.bytes, frame.width, frame.height, maxCodes: maxCodes)];
+        }
+        for (final w in wires) {
+          result = r.pushWire(w);
+          if (result == PushResult.complete) break;
+        }
+      } else {
+        result = r.pushGray(frame.width, frame.height, frame.bytes);
+      }
 
       if (result == PushResult.complete) {
         final payload = r.takeData();

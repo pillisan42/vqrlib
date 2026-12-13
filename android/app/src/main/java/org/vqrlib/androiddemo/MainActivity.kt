@@ -28,6 +28,7 @@ import org.vqrlib.VqrException
 import org.vqrlib.VqrLib
 import org.vqrlib.VqrReceiver
 import org.vqrlib.VqrSender
+import java.util.ArrayList
 import java.util.concurrent.Executors
 import kotlin.math.min
 
@@ -52,6 +53,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnSendStart: Button
     private lateinit var btnSendStop: Button
     private lateinit var ivQr: ImageView
+    private lateinit var sepV1: View
+    private lateinit var sepV2: View
+    private lateinit var sepH: View
+    private lateinit var llQrRow2: View
     private lateinit var spMode: Spinner
     private lateinit var spDensity: Spinner
     private lateinit var spFastFps: Spinner
@@ -106,6 +111,10 @@ class MainActivity : AppCompatActivity() {
         spCodes = findViewById(R.id.spCodes)
         channelViews = listOf(ivQr, findViewById(R.id.ivQr2),
                 findViewById(R.id.ivQr3), findViewById(R.id.ivQr4))
+        sepV1 = findViewById(R.id.sepV1)
+        sepV2 = findViewById(R.id.sepV2)
+        sepH = findViewById(R.id.sepH)
+        llQrRow2 = findViewById(R.id.llQrRow2)
         spChannels.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
                 applyChannels()
@@ -182,6 +191,14 @@ class MainActivity : AppCompatActivity() {
         for (k in 1 until 4) {
             channelViews[k].visibility = if (k < channels) View.VISIBLE else View.GONE
         }
+        // 2ch → one row with a vertical separator; 4ch → a 2×2 grid with
+        // both separator kinds. The dashes mark the cell boundaries for the
+        // receiver's grid split (VqrLib.scanGrayGrid) — a whole-image
+        // multi-code scan only decodes ~1 of the 4 two-row codes.
+        sepV1.visibility = if (channels >= 2) View.VISIBLE else View.GONE
+        llQrRow2.visibility = if (channels == 4) View.VISIBLE else View.GONE
+        sepH.visibility = if (channels == 4) View.VISIBLE else View.GONE
+        sepV2.visibility = if (channels == 4) View.VISIBLE else View.GONE
     }
 
     private fun startSending() {
@@ -376,10 +393,27 @@ class MainActivity : AppCompatActivity() {
             if (receiveCompleted) return
             val rx = receiver ?: return
             val maxCodes = receiveCodes
-            val rc = if (maxCodes > 1)
-                rx.pushGrayMulti(width, height, out, maxCodes)
-            else
+            val rc = if (maxCodes > 1) {
+                // Grid-aware ingest: the 2×2 sender layout DEFEATS the
+                // whole-image multi-code detector, so scan single-code
+                // cells instead; if the split comes up short of the
+                // expected count, also do a whole-frame pass (covers
+                // layouts that don't match the split).
+                val cols = 2
+                val rows = if (maxCodes == 4) 2 else 1
+                val wires = ArrayList(VqrLib.scanGrayGrid(out, width, height, cols, rows, 1))
+                if (wires.size < maxCodes) {
+                    wires.addAll(VqrLib.scanGrayMulti(out, width, height, maxCodes))
+                }
+                var r = VqrReceiver.RESULT_NOTHING
+                for (w in wires) {
+                    r = rx.pushWire(w)
+                    if (r == VqrReceiver.RESULT_COMPLETE) break
+                }
+                r
+            } else {
                 rx.pushGray(width, height, out)
+            }
             when (rc) {
                 VqrReceiver.RESULT_COMPLETE -> {
                     receiveCompleted = true

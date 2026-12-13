@@ -97,6 +97,10 @@ public class MainActivity extends AppCompatActivity
     private MaterialButtonToggleGroup tgFastFps;
     private MaterialButtonToggleGroup tgChannels;
     private ImageView[] channelViews;
+    private View sepV1;
+    private View sepV2;
+    private View sepH;
+    private View llQrRow2;
     private MaterialCheckBox cbCompressed;
     private MaterialCheckBox cbBrotli;
     private Spinner spEc;
@@ -155,6 +159,10 @@ public class MainActivity extends AppCompatActivity
         tgChannels = findViewById(R.id.tgChannels);
         channelViews = new ImageView[] {
                 ivQr, findViewById(R.id.ivQr2), findViewById(R.id.ivQr3), findViewById(R.id.ivQr4)};
+        sepV1 = findViewById(R.id.sepV1);
+        sepV2 = findViewById(R.id.sepV2);
+        sepH = findViewById(R.id.sepH);
+        llQrRow2 = findViewById(R.id.llQrRow2);
         tgFastMode.check(R.id.btnFastRobust);
         tgFastFps.check(R.id.btnFps60);
         tgChannels.check(R.id.btnCh1);
@@ -391,6 +399,14 @@ public class MainActivity extends AppCompatActivity
         for (int k = 1; k < 4; k++) {
             channelViews[k].setVisibility(k < n ? View.VISIBLE : View.GONE);
         }
+        // 2ch → one row with a vertical separator; 4ch → a 2×2 grid with
+        // both separator kinds. The dashes mark the cell boundaries for the
+        // receiver's grid split (VqrLib.scanGrayGrid) — a whole-image
+        // multi-code scan only decodes ~1 of the 4 two-row codes.
+        sepV1.setVisibility(n >= 2 ? View.VISIBLE : View.GONE);
+        llQrRow2.setVisibility(n == 4 ? View.VISIBLE : View.GONE);
+        sepH.setVisibility(n == 4 ? View.VISIBLE : View.GONE);
+        sepV2.setVisibility(n == 4 ? View.VISIBLE : View.GONE);
     }
 
     private EncodeConfig buildConfig() {

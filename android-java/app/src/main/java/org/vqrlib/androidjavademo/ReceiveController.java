@@ -17,9 +17,12 @@ import androidx.lifecycle.LifecycleOwner;
 
 import org.vqrlib.PushResult;
 import org.vqrlib.Scheme;
+import org.vqrlib.VqrLib;
 import org.vqrlib.VqrReceiver;
 
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
@@ -316,9 +319,28 @@ final class ReceiveController {
                 return;
             }
 
-            PushResult result = maxCodes > 1
-                    ? receiver.pushGrayMulti(width, height, gray, maxCodes)
-                    : receiver.pushGray(width, height, gray);
+            PushResult result;
+            if (maxCodes > 1) {
+                // Grid-aware ingest: the 2×2 sender layout DEFEATS the
+                // whole-image multi-code detector, so scan single-code
+                // cells instead; if the split comes up short of the
+                // expected count, also do a whole-frame pass (covers
+                // layouts that don't match the split).
+                int cols = 2;
+                int rows = maxCodes == 4 ? 2 : 1;
+                List<byte[]> wires = new ArrayList<>(
+                        VqrLib.scanGrayGrid(gray, width, height, cols, rows, 1));
+                if (wires.size() < maxCodes) {
+                    wires.addAll(VqrLib.scanGrayMulti(gray, width, height, maxCodes));
+                }
+                result = PushResult.SKIPPED;
+                for (byte[] w : wires) {
+                    result = receiver.pushWire(w);
+                    if (result == PushResult.COMPLETE) break;
+                }
+            } else {
+                result = receiver.pushGray(width, height, gray);
+            }
             switch (result) {
                 case COMPLETE: {
                     completed = true;

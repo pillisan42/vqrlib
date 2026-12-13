@@ -291,9 +291,30 @@ void _recvEntry(SendPort ui) {
           lastPlane = y;
 
           framesPushed++;
-          final result = maxCodes > 1
-              ? r.pushGrayMulti(w, h, y.bytes, maxCodes)
-              : r.pushGray(w, h, y.bytes);
+          // Multi-channel senders lay codes out in a grid (2×2 for four)
+          // that DEFEATS the whole-image multi-code detector — so scan a
+          // grid of single-code cells instead (scanGrayGrid). If the split
+          // comes up short of the expected count, also do a whole-frame
+          // pass: it covers layouts that don't match the split and picks
+          // up whatever the misaligned split missed.
+          PushResult result = PushResult.skipped;
+          if (maxCodes > 1) {
+            final cols = 2;
+            final rows = maxCodes == 4 ? 2 : 1;
+            var wires = scanGrayGrid(y.bytes, w, h, cols: cols, rows: rows);
+            if (wires.length < maxCodes) {
+              wires = <Uint8List>[
+                ...wires,
+                ...scanGrayMulti(y.bytes, w, h, maxCodes: maxCodes),
+              ];
+            }
+            for (final wire in wires) {
+              result = r.pushWire(wire);
+              if (result == PushResult.complete) break;
+            }
+          } else {
+            result = r.pushGray(w, h, y.bytes);
+          }
           lastVerdict = result.name;
 
           if (result == PushResult.complete) {
