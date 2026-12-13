@@ -7,10 +7,22 @@
 /// up-front, then PNG-encoding each one), so it runs in a background isolate
 /// with progress reporting and a cancel option — the UI never freezes, even
 /// for multi-megabyte files.
+///
+/// **Multi-channel mode:** 1/2/4 QR channels can run side by side. Every
+/// channel shows the *same* frame loop, phase-shifted — channel k starts at
+/// frame k·frameCount/N (for 2 channels: 0 and ½; for 4: 0, ¼, ½, ¾) and
+/// loops through all frames. Since fountain decoding is order-independent,
+/// a receiver scanning any single channel still receives the complete file.
+///
+/// From the **second loop on**, each channel plays the frames in a fresh
+/// random order (every frame still plays exactly once per loop), so a
+/// multi-QR receiver sees different coverage each loop and picks up the
+/// frames it missed the first time around.
 library;
 
 import 'dart:async';
 import 'dart:isolate';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
@@ -34,14 +46,27 @@ class _SendPageState extends State<SendPage> {
 
   bool _compress = false; // brotli compression toggle
 
+  /// Number of phase-shifted QR channels displayed at once (1, 2 or 4).
+  int _channels = 1;
+
   // ---- Prepared animation state (plain data, no native handles) ----------
 
   /// One [Uint8List] view per frame, all sharing [_pngBuffer].
   List<Uint8List>? _frames;
   int _frameCount = 0;
   Timer? _timer;
+
+  /// Raw animation tick (never wraps); per-channel display indices are
+  /// derived from it (see [_channelFrame]).
   int _frame = 0;
   String _status = '';
+
+  /// Per-channel frame orders used from the SECOND loop on: a random
+  /// permutation of every frame, so each loop plays all codes exactly once
+  /// but in a different order — multi-QR receivers then see different
+  /// coverage on each loop and pick up the frames they missed.
+  final Random _rng = Random();
+  List<List<int>>? _channelPerm;
 
   // ---- Encoding (background isolate) --------------------------------------
 
@@ -170,19 +195,39 @@ class _SendPageState extends State<SendPage> {
           _frames = frames;
           _frameCount = m['frames'] as int;
           _frame = 0;
+          _channelPerm = null;
           _preparing = false;
           final wireKb = (m['wire'] as int) / 1024;
           final loopS = (m['loopMs'] as int) / 1000;
+          // Seconds below a minute, minutes from 60 s up.
+          final loopTxt = loopS >= 60
+              ? '${(loopS / 60).toStringAsFixed(1)} min'
+              : '${loopS.toStringAsFixed(1)} s';
+          // The receiver needs roughly one full loop (every source frame)
+          // plus a little scanning overhead. With N channels the receiver
+          // ingests up to N codes per camera frame, so the loop is covered
+          // ~N times faster — assuming it matches the sender's channel
+          // count and decodes every code it sees.
+          final estLoops = 1.2 / _channels;
+          final estSec = loopS * estLoops;
+          final estTxt = estSec >= 60
+              ? '${(estSec / 60).toStringAsFixed(1)} min'
+              : '${estSec.round()} s';
+          final rateTxt = (wireKb > 0 && estSec >= 1)
+              ? ' (≈${(wireKb / estSec).toStringAsFixed(1)} KB/s)'
+              : '';
           _status =
               'Sending ${_payload?.length ?? 0} bytes'
               '${_compress ? ' (brotli -> ${wireKb.toStringAsFixed(1)} KB on the wire)' : ''}'
-              ' — $_frameCount frames, ${loopS.toStringAsFixed(1)} s per loop.';
+              ' — $_frameCount frames, $loopTxt per loop.'
+              ' Est. complete in ~$estTxt$rateTxt.'
+              '${_channels > 1 ? ' (receiver ingesting all $_channels channels)' : ''}';
           // One full loop delivers every source frame; the receiver still
           // needs a few seconds of scanning on top. Anything past ~30 s per
           // loop means a multi-minute transfer — warn the user.
           if (loopS > 30) {
             _warning =
-                'Big file: one QR loop takes ~${loopS.toStringAsFixed(0)} s — '
+                'Big file: one QR loop takes ~$loopTxt — '
                 'this transfer will take several minutes. Keep the receiver '
                 'scanning and the screen on.';
           }
@@ -217,8 +262,43 @@ class _SendPageState extends State<SendPage> {
     const intervalMs = 83; // ~12 fps, matching EncodeConfig.fps
     _timer = Timer.periodic(Duration(milliseconds: intervalMs), (_) {
       if (!mounted || _frameCount == 0) return;
-      setState(() => _frame = (_frame + 1) % _frameCount);
+      setState(() {
+        _frame++;
+        // From the second loop on, reshuffle each channel's frame order at
+        // every loop boundary (loop 1 keeps the fixed phase offsets).
+        if (_frame >= _frameCount &&
+            (_frame - _frameCount) % _frameCount == 0) {
+          _shuffleChannels();
+        }
+      });
     });
+  }
+
+  /// New random permutation of all frames for every channel.
+  void _shuffleChannels() {
+    _channelPerm = List.generate(
+        _channels,
+        (_) => List<int>.generate(_frameCount, (i) => i)..shuffle(_rng));
+  }
+
+  /// The frame index channel [c] shows at the current tick.
+  ///
+  /// Loop 1: fixed phase offsets (channel c starts at c·frameCount/N).
+  /// Loop 2+: a random permutation — every frame still plays exactly once
+  /// per loop, just in a different order.
+  int _channelFrame(int c) {
+    final fc = _frameCount;
+    if (_channels == 1 || _frame < fc) {
+      return (_frame + (fc * c) ~/ _channels) % fc;
+    }
+    final perms = _channelPerm;
+    if (perms == null ||
+        perms.length != _channels ||
+        perms[c].length != fc) {
+      // e.g. the channel count changed mid-animation: start fresh.
+      _shuffleChannels();
+    }
+    return _channelPerm![c][(_frame - fc) % fc];
   }
 
   void _stopAnimation() {
@@ -256,14 +336,47 @@ class _SendPageState extends State<SendPage> {
     _encodeOut = null;
   }
 
+  /// The phase-shifted QR for channel [c]: same frame loop as every other
+  /// channel, but starting at frame `c · frameCount / _channels`.
+  Widget _qrFor(int c) {
+    final frames = _frames;
+    if (frames == null || _frameCount == 0) return const SizedBox.shrink();
+    final idx = _channelFrame(c);
+    return Image.memory(
+      frames[idx],
+      fit: BoxFit.contain,
+      filterQuality: FilterQuality.none,
+      gaplessPlayback: true,
+    );
+  }
+
+  /// 2 or 4 phase-shifted channels side by side.
+  Widget _channelGrid() {
+    Row channelRow(int a, int b) => Row(
+          children: [
+            Expanded(child: _qrFor(a)),
+            const SizedBox(width: 8),
+            Expanded(child: _qrFor(b)),
+          ],
+        );
+    if (_channels == 2) return channelRow(0, 1);
+    return Column(
+      children: [
+        Expanded(child: channelRow(0, 1)),
+        const SizedBox(height: 8),
+        Expanded(child: channelRow(2, 3)),
+      ],
+    );
+  }
+
   void _setStatus(String s) {
     if (mounted) setState(() => _status = s);
   }
 
   @override
   Widget build(BuildContext context) {
-    final png = _frameCount > 0 && _frame < (_frames?.length ?? 0)
-        ? _frames![_frame]
+    final png = _frameCount > 0 && _frames != null
+        ? _frames![_frame % _frameCount]
         : null;
 
     return Padding(
@@ -305,6 +418,34 @@ class _SendPageState extends State<SendPage> {
           ),
           const SizedBox(height: 8),
           Text(_payloadLabel, style: Theme.of(context).textTheme.bodySmall),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              const Text('QR channels:'),
+              const SizedBox(width: 12),
+              SegmentedButton<int>(
+                segments: const [
+                  ButtonSegment(value: 1, label: Text('1')),
+                  ButtonSegment(value: 2, label: Text('2')),
+                  ButtonSegment(value: 4, label: Text('4')),
+                ],
+                selected: {_channels},
+                showSelectedIcon: false,
+                onSelectionChanged: (s) =>
+                    setState(() => _channels = s.first),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  _channels == 1
+                      ? ''
+                      : '$_channels phase-shifted copies — any receiver '
+                        'can scan any channel.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+            ],
+          ),
           if (_warning != null) ...[
             const SizedBox(height: 8),
             WarningBanner(text: _warning!),
@@ -349,14 +490,17 @@ class _SendPageState extends State<SendPage> {
                   : png == null
                       ? const Text('Load a file, then press START.',
                           style: TextStyle(color: Colors.grey))
-                      : Image.memory(
-                          png,
-                          fit: BoxFit.contain,
-                          filterQuality: FilterQuality.none,
-                          // Keep the previous frame on screen until the new
-                          // one is decoded — no white flash between QR codes.
-                          gaplessPlayback: true,
-                        ),
+                      : _channels == 1
+                          ? Image.memory(
+                              png,
+                              fit: BoxFit.contain,
+                              filterQuality: FilterQuality.none,
+                              // Keep the previous frame on screen until the
+                              // new one is decoded — no white flash between
+                              // QR codes.
+                              gaplessPlayback: true,
+                            )
+                          : _channelGrid(),
             ),
           ),
           if (_status.isNotEmpty && !_preparing)

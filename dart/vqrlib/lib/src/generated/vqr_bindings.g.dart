@@ -338,6 +338,20 @@ class VqrNative {
   late final _vqr_receiver_free = _vqr_receiver_freePtr
       .asFunction<void Function(ffi.Pointer<VqrReceiver>)>();
 
+  int vqr_receiver_chunk_len(
+    ffi.Pointer<VqrReceiver> receiver,
+  ) {
+    return _vqr_receiver_chunk_len(
+      receiver,
+    );
+  }
+
+  late final _vqr_receiver_chunk_lenPtr =
+      _lookup<ffi.NativeFunction<ffi.Int32 Function(ffi.Pointer<VqrReceiver>)>>(
+          'vqr_receiver_chunk_len');
+  late final _vqr_receiver_chunk_len = _vqr_receiver_chunk_lenPtr
+      .asFunction<int Function(ffi.Pointer<VqrReceiver>)>();
+
   int vqr_receiver_push_wire(
     ffi.Pointer<VqrReceiver> receiver,
     ffi.Pointer<ffi.Uint8> frame,
@@ -380,6 +394,38 @@ class VqrNative {
   late final _vqr_receiver_push_gray = _vqr_receiver_push_grayPtr.asFunction<
       int Function(
           ffi.Pointer<VqrReceiver>, int, int, ffi.Pointer<ffi.Uint8>, int)>();
+
+  int vqr_receiver_push_gray_multi(
+    ffi.Pointer<VqrReceiver> receiver,
+    int width,
+    int height,
+    ffi.Pointer<ffi.Uint8> pixels,
+    int len,
+    int max_codes,
+  ) {
+    return _vqr_receiver_push_gray_multi(
+      receiver,
+      width,
+      height,
+      pixels,
+      len,
+      max_codes,
+    );
+  }
+
+  late final _vqr_receiver_push_gray_multiPtr = _lookup<
+      ffi.NativeFunction<
+          ffi.Int32 Function(
+              ffi.Pointer<VqrReceiver>,
+              ffi.Int32,
+              ffi.Int32,
+              ffi.Pointer<ffi.Uint8>,
+              ffi.Size,
+              ffi.Int32)>>('vqr_receiver_push_gray_multi');
+  late final _vqr_receiver_push_gray_multi =
+      _vqr_receiver_push_gray_multiPtr.asFunction<
+          int Function(ffi.Pointer<VqrReceiver>, int, int,
+              ffi.Pointer<ffi.Uint8>, int, int)>();
 
   int vqr_receiver_push_rgba(
     ffi.Pointer<VqrReceiver> receiver,
@@ -564,12 +610,10 @@ class VqrNative {
 
   late final _vqr_receiver_filename_bytesPtr = _lookup<
       ffi.NativeFunction<
-          ffi.Pointer<ffi.Uint8> Function(ffi.Pointer<VqrReceiver>)>>(
-      'vqr_receiver_filename_bytes');
-  late final _vqr_receiver_filename_bytes =
-      _vqr_receiver_filename_bytesPtr
-          .asFunction<ffi.Pointer<ffi.Uint8> Function(
-              ffi.Pointer<VqrReceiver>)>();
+          ffi.Pointer<ffi.Uint8> Function(
+              ffi.Pointer<VqrReceiver>)>>('vqr_receiver_filename_bytes');
+  late final _vqr_receiver_filename_bytes = _vqr_receiver_filename_bytesPtr
+      .asFunction<ffi.Pointer<ffi.Uint8> Function(ffi.Pointer<VqrReceiver>)>();
 
   ffi.Pointer<ffi.Uint8> vqr_encode_gif(
     ffi.Pointer<ffi.Uint8> data,

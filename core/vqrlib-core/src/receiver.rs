@@ -78,6 +78,10 @@ pub struct Receiver {
     panic_frames: u64,
     /// Message from the most recent contained scanner panic, for diagnostics.
     last_panic: Option<String>,
+    /// Payload bytes per wire frame, learned from the header of the first
+    /// genuine vqrlib frame (`blockCode/chunkLen/total|payload`). `0` until
+    /// then — UIs use it to turn frame rates into byte rates.
+    chunk_len: usize,
 }
 
 impl Receiver {
@@ -94,6 +98,7 @@ impl Receiver {
             foreign_frames: 0,
             panic_frames: 0,
             last_panic: None,
+            chunk_len: 0,
         }
     }
 
@@ -152,6 +157,7 @@ impl Receiver {
 
         match added {
             Ok(true) => {
+                self.note_chunk_len(frame);
                 self.complete = true;
                 // Unwrap the optional vqrlib envelope (brotli + filename).
                 // Legacy senders transmit a bare payload; that passes through
@@ -176,7 +182,10 @@ impl Receiver {
                 }
                 Ok(PushOutcome::Complete)
             }
-            Ok(false) => Ok(PushOutcome::Accepted),
+            Ok(false) => {
+                self.note_chunk_len(frame);
+                Ok(PushOutcome::Accepted)
+            }
             // A frame that is not a vqrlib frame at all: foreign, skip it.
             Err(txqr::Error::BadFrame) => {
                 self.foreign_frames += 1;
@@ -204,6 +213,32 @@ impl Receiver {
     ///
     /// `bytes` is row-major, `width * height` bytes, one byte per pixel.
     pub fn push_gray(&mut self, width: u32, height: u32, bytes: &[u8]) -> Result<PushOutcome> {
+        self.push_gray_multi(width, height, bytes, 1)
+    }
+
+    /// Scans an 8-bit grayscale image for up to `max_codes` QR codes and feeds
+    /// every readable one into the transfer.
+    ///
+    /// Multi-channel senders flash the same (phase-shifted) animation on
+    /// several QR codes at once, so one camera frame can contain any of
+    /// them. Fountain decoding is order-agnostic, therefore ingesting every
+    /// readable code in the frame strictly speeds the transfer up. Codes
+    /// that are unreadable or foreign are skipped individually — one bad
+    /// code never kills the rest of the frame.
+    ///
+    /// Returns the best outcome across all codes: [`PushOutcome::Complete`]
+    /// as soon as any code completes the transfer (the remaining codes in
+    /// that frame are then pointless), else [`PushOutcome::Accepted`] when
+    /// at least one code was a vqrlib frame, else [`PushOutcome::Skipped`].
+    ///
+    /// `bytes` is row-major, `width * height` bytes, one byte per pixel.
+    pub fn push_gray_multi(
+        &mut self,
+        width: u32,
+        height: u32,
+        bytes: &[u8],
+        max_codes: usize,
+    ) -> Result<PushOutcome> {
         let expected = width as usize * height as usize;
         if bytes.len() < expected {
             return Err(Error::BufferTooSmall {
@@ -211,22 +246,33 @@ impl Receiver {
                 given: bytes.len(),
             });
         }
+        let max_codes = max_codes.max(1);
 
         // The scan is the only part that can panic (rqrr is not panic-free on
         // adversarial real-world frames). It is a PURE function of the input, so
         // catching here leaves `self.decoder` untouched and the session simply
         // continues with the next frame.
         let scanned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            txqr::qr::decode(bytes, width, height)
+            let mut image = rqrr::PreparedImage::prepare_from_greyscale(
+                width as usize,
+                height as usize,
+                |x, y| bytes[y * width as usize + x],
+            );
+            let mut payloads = Vec::new();
+            for grid in image.detect_grids().into_iter().take(max_codes) {
+                // decode_to writes the raw data bytes; `decode` would go
+                // through String::from_utf8 and reject binary payloads (Fast
+                // frames carry arbitrary bytes).
+                let mut content = Vec::new();
+                if grid.decode_to(&mut content).is_ok() && !content.is_empty() {
+                    payloads.push(content);
+                }
+            }
+            payloads
         }));
 
-        let payload = match scanned {
-            Ok(Ok(p)) => p,
-            // Scanned cleanly, nothing in it.
-            Ok(Err(_)) => {
-                self.missed_frames += 1;
-                return Ok(PushOutcome::Skipped);
-            }
+        let payloads = match scanned {
+            Ok(p) => p,
             // Contained scanner panic: treat like "nothing usable in this frame".
             Err(e) => {
                 let msg = e
@@ -242,8 +288,22 @@ impl Receiver {
             }
         };
 
-        self.scanned_frames += 1;
-        self.push_wire_frame(&payload)
+        if payloads.is_empty() {
+            self.missed_frames += 1;
+            return Ok(PushOutcome::Skipped);
+        }
+
+        self.scanned_frames += payloads.len() as u64;
+        let mut best = PushOutcome::Skipped;
+        for payload in payloads {
+            match self.push_wire_frame(&payload) {
+                Ok(PushOutcome::Complete) => return Ok(PushOutcome::Complete),
+                Ok(PushOutcome::Accepted) => best = PushOutcome::Accepted,
+                // Foreign / unreadable code: skip it, keep the rest of the frame.
+                Ok(PushOutcome::Skipped) | Err(_) => {}
+            }
+        }
+        Ok(best)
     }
 
     /// Scans an RGBA8888 image, converting to grayscale first.
@@ -355,6 +415,36 @@ impl Receiver {
         self.missed_frames = 0;
         self.scanned_frames = 0;
         self.foreign_frames = 0;
+        self.chunk_len = 0;
+    }
+
+    /// Payload bytes carried by each wire frame of this transfer, as parsed
+    /// from the first genuine frame's header. `0` until a frame has been
+    /// ingested. Useful for turning frame/chunk rates into byte rates.
+    pub fn chunk_len(&self) -> usize {
+        self.chunk_len
+    }
+
+    /// Learns the chunk size from a frame header once (foreign junk never
+    /// reaches this — callers only pass frames the decoder accepted).
+    fn note_chunk_len(&mut self, frame: &[u8]) {
+        if self.chunk_len != 0 {
+            return;
+        }
+        let Some(bar) = frame.iter().position(|&b| b == b'|') else {
+            return;
+        };
+        let mut parts = frame[..bar].split(|&b| b == b'/');
+        let _block_code = parts.next();
+        if let Some(raw) = parts.next() {
+            if let Ok(s) = std::str::from_utf8(raw) {
+                if let Ok(cl) = s.parse::<usize>() {
+                    if cl > 0 {
+                        self.chunk_len = cl;
+                    }
+                }
+            }
+        }
     }
 }
 

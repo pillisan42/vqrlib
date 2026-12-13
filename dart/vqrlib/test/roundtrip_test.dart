@@ -197,6 +197,74 @@ void main() {
       expect(rx.missedFrames, greaterThanOrEqualTo(1));
       rx.dispose();
     });
+
+    // Stacks two rendered grayscale codes side by side (white separator),
+    // mimicking a multi-channel sender screen.
+    Uint8List hstackGray(List<GrayFrame> imgs, int gap) {
+      final w = imgs.fold(0, (s, i) => s + i.width) + gap * (imgs.length - 1);
+      final h = imgs.map((i) => i.height).reduce((a, b) => a > b ? a : b);
+      final out = Uint8List(w * h)..fillRange(0, w * h, 255);
+      var x0 = 0;
+      for (final img in imgs) {
+        for (var y = 0; y < img.height; y++) {
+          final dst = y * w + x0;
+          final src = y * img.width;
+          out.setRange(dst, dst + img.width, img.bytes, src);
+        }
+        x0 += img.width + gap;
+      }
+      return out;
+    }
+
+    test('pushGrayMulti ingests two QR codes stacked in one frame', () {
+      final payload = List<int>.generate(20000, (i) => i * 7 % 251);
+      final sender =
+          VqrSender(payload, config: const EncodeConfig(chunkLen: 80));
+      final fc = sender.frameCount;
+      expect(fc, greaterThanOrEqualTo(4));
+      final a = sender.renderGray(0);
+      final b = sender.renderGray(fc ~/ 2);
+      final combined = hstackGray([a, b], 24);
+      final w = a.width + 24 + b.width;
+      final h = a.height > b.height ? a.height : b.height;
+
+      final rx = VqrReceiver();
+      final result = rx.pushGrayMulti(w, h, combined, 2);
+      expect(result, isNot(PushResult.skipped));
+      expect(rx.receivedChunks, 2,
+          reason: 'a single push must ingest BOTH codes in the frame');
+      rx.dispose();
+      sender.dispose();
+    });
+
+    test('chunkLen is learned from the first ingested frame', () {
+      final sender =
+          VqrSender(utf8.encode('chunk size learning'), config: const EncodeConfig(chunkLen: 64));
+      final rx = VqrReceiver();
+      expect(rx.chunkLen, 0, reason: 'unknown before any frame');
+      rx.pushWire(sender.wireFrames.first);
+      expect(rx.chunkLen, 64);
+      rx.dispose();
+      sender.dispose();
+    });
+
+    test('pushGrayMulti with maxCodes=1 ingests only one code', () {
+      final payload = List<int>.generate(20000, (i) => i * 3 % 251);
+      final sender =
+          VqrSender(payload, config: const EncodeConfig(chunkLen: 80));
+      final fc = sender.frameCount;
+      final a = sender.renderGray(0);
+      final b = sender.renderGray(fc ~/ 2);
+      final combined = hstackGray([a, b], 24);
+      final w = a.width + 24 + b.width;
+      final h = a.height > b.height ? a.height : b.height;
+
+      final rx = VqrReceiver();
+      rx.pushGrayMulti(w, h, combined, 1);
+      expect(rx.receivedChunks, 1);
+      rx.dispose();
+      sender.dispose();
+    });
   });
 
   group('frame loss tolerance', () {

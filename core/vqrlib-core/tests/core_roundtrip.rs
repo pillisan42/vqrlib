@@ -515,3 +515,107 @@ fn reset_clears_filename() {
     rx.reset();
     assert_eq!(rx.filename(), None);
 }
+
+// ---- Multi-QR (push_gray_multi) -------------------------------------------
+
+/// Stack two rendered grayscale codes side by side into one image, with a
+/// white separator, mimicking a multi-channel sender screen.
+fn hstack_gray(a: &RenderedImage, b: &RenderedImage) -> (u32, u32, Vec<u8>) {
+    let gap = 24u32;
+    let w = a.width + gap + b.width;
+    let h = a.height.max(b.height);
+    let mut out = vec![255u8; (w * h) as usize];
+    for (img, x0) in [(a, 0u32), (b, a.width + gap)] {
+        for y in 0..img.height {
+            let row = (y * w + x0) as usize;
+            let src = (y * img.width) as usize;
+            out[row..row + img.width as usize]
+                .copy_from_slice(&img.bytes[src..src + img.width as usize]);
+        }
+    }
+    (w, h, out)
+}
+
+#[test]
+fn multi_push_ingests_two_qr_codes_in_one_frame() {
+    // A payload big enough to span many frames.
+    let data: Vec<u8> = (0..20_000).map(|i| (i * 7 % 251) as u8).collect();
+    let sender = Sender::new(data, EncodeConfig::default()).unwrap();
+    let fc = sender.frame_count();
+    assert!(fc >= 4, "need several frames for a meaningful test, got {fc}");
+
+    let a = sender.render_gray(0).unwrap();
+    let b = sender.render_gray(fc / 2).unwrap();
+    let (w, h, combined) = hstack_gray(&a, &b);
+
+    let mut rx = Receiver::with_scheme(Scheme::Fast);
+    let outcome = rx.push_gray_multi(w, h, &combined, 2).unwrap();
+    assert!(
+        !matches!(outcome, PushOutcome::Skipped),
+        "both codes are vqrlib frames; outcome should be Accepted"
+    );
+    assert_eq!(
+        rx.received_chunks(),
+        2,
+        "a single push must ingest BOTH codes in the frame"
+    );
+}
+
+#[test]
+fn multi_push_respects_max_codes() {
+    let data: Vec<u8> = (0..20_000).map(|i| (i * 3 % 251) as u8).collect();
+    let sender = Sender::new(data, EncodeConfig::default()).unwrap();
+    let fc = sender.frame_count();
+    let a = sender.render_gray(0).unwrap();
+    let b = sender.render_gray(fc / 2).unwrap();
+    let (w, h, combined) = hstack_gray(&a, &b);
+
+    let mut rx = Receiver::with_scheme(Scheme::Fast);
+    rx.push_gray_multi(w, h, &combined, 1).unwrap();
+    assert_eq!(rx.received_chunks(), 1, "max_codes=1 must ingest only one");
+}
+
+#[test]
+fn two_phase_shifted_channels_complete_together() {
+    // Simulates the multi-channel sender: channel 0 shows frame `tick`,
+    // channel 1 the same loop phase-shifted by half. Both are stacked into
+    // one camera frame and pushed with max_codes=2.
+    let data: Vec<u8> = (0..5_000).map(|i| (i * 11 % 253) as u8).collect();
+    let sender = Sender::new(data.clone(), EncodeConfig::default()).unwrap();
+    let fc = sender.frame_count();
+    let off = fc / 2;
+
+    let mut rx = Receiver::with_scheme(Scheme::Fast);
+    let mut done = false;
+    for tick in 0..fc * 2 {
+        let a = sender.render_gray(tick % fc).unwrap();
+        let b = sender.render_gray((tick + off) % fc).unwrap();
+        let (w, h, combined) = hstack_gray(&a, &b);
+        if rx.push_gray_multi(w, h, &combined, 2).unwrap().is_complete() {
+            done = true;
+            break;
+        }
+    }
+    assert!(done, "two phase-shifted channels never completed");
+    assert_eq!(rx.data().unwrap(), &data[..]);
+}
+
+#[test]
+fn receiver_learns_chunk_len_from_first_genuine_frame() {
+    let cfg = EncodeConfig { chunk_len: 64, ..Default::default() };
+    let sender = Sender::new(b"learn the chunk size".to_vec(), cfg).unwrap();
+
+    let mut rx = Receiver::with_scheme(Scheme::Fast);
+    assert_eq!(rx.chunk_len(), 0, "unknown before any frame is ingested");
+    rx.push_wire_frame(sender.wire_frame(0).unwrap()).unwrap();
+    assert_eq!(rx.chunk_len(), 64, "header of the first frame teaches chunk_len");
+
+    // Foreign junk must never teach a wrong chunk size.
+    let mut rx2 = Receiver::with_scheme(Scheme::Fast);
+    let _ = rx2.push_wire_frame(b"https://example.com/pay|1");
+    assert_eq!(rx2.chunk_len(), 0);
+
+    // reset() forgets it (a new transfer may use a different chunk size).
+    rx.reset();
+    assert_eq!(rx.chunk_len(), 0);
+}

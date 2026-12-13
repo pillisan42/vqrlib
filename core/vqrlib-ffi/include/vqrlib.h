@@ -157,6 +157,10 @@ VqrReceiver *vqr_receiver_new(int32_t scheme);
 /* Frees a receiver. Safe with NULL. */
 void vqr_receiver_free(VqrReceiver *receiver);
 
+/* Payload bytes per wire frame, learned from the first ingested frame's
+ * header; 0 until then. Use to turn frame rates into byte rates. */
+int32_t vqr_receiver_chunk_len(VqrReceiver *receiver);
+
 /* Feed already-extracted protocol bytes. -> VQR_PUSH_* */
 int32_t vqr_receiver_push_wire(VqrReceiver *receiver,
                                const uint8_t *frame, size_t len);
@@ -165,6 +169,14 @@ int32_t vqr_receiver_push_wire(VqrReceiver *receiver,
 int32_t vqr_receiver_push_gray(VqrReceiver *receiver,
                                int32_t width, int32_t height,
                                const uint8_t *pixels, size_t len);
+
+/* Scan 8-bit grayscale and ingest up to max_codes QR codes in one image
+ * (multi-channel senders flash the same animation on several codes).
+ * -> VQR_PUSH_*; returns 2 (complete) as soon as any code completes. */
+int32_t vqr_receiver_push_gray_multi(VqrReceiver *receiver,
+                                     int32_t width, int32_t height,
+                                     const uint8_t *pixels, size_t len,
+                                     int32_t max_codes);
 
 /* Scan RGBA8888. -> VQR_PUSH_* */
 int32_t vqr_receiver_push_rgba(VqrReceiver *receiver,

@@ -474,6 +474,43 @@ pub unsafe extern "C" fn vqr_receiver_push_gray(
     })
 }
 
+/// Scans an 8-bit grayscale image for up to `max_codes` QR codes and feeds
+/// every readable one (multi-channel senders). Same return codes as
+/// [`vqr_receiver_push_gray`]: `2` (complete) is returned as soon as any
+/// code completes the transfer.
+#[no_mangle]
+pub unsafe extern "C" fn vqr_receiver_push_gray_multi(
+    r: *mut c_void,
+    width: c_int,
+    height: c_int,
+    pixels: *const u8,
+    len: usize,
+    max_codes: c_int,
+) -> c_int {
+    guard!(-1, {
+        if pixels.is_null() || width <= 0 || height <= 0 {
+            set_error(
+                "vqr_receiver_push_gray_multi: null pixels or non-positive dimensions",
+            );
+            return -1;
+        }
+        let buf = unsafe { std::slice::from_raw_parts(pixels, len) };
+        let rx = unsafe { &mut *(r as *mut Receiver) };
+        match rx.push_gray_multi(
+            width as u32,
+            height as u32,
+            buf,
+            max_codes.max(1) as usize,
+        ) {
+            Ok(o) => o.to_code(),
+            Err(e) => {
+                set_error(e);
+                -1
+            }
+        }
+    })
+}
+
 /// Scans an RGBA8888 image. Same return codes as [`vqr_receiver_push_gray`].
 #[no_mangle]
 pub unsafe extern "C" fn vqr_receiver_push_rgba(
@@ -561,6 +598,16 @@ pub unsafe extern "C" fn vqr_receiver_received_chunks(r: *const c_void) -> i64 {
     guard!(-1, {
         let rx = unsafe { &*(r as *const Receiver) };
         rx.received_chunks() as i64
+    })
+}
+
+/// Payload bytes per wire frame, learned from the first ingested frame's
+/// header; `0` until then. `-1` on error.
+#[no_mangle]
+pub unsafe extern "C" fn vqr_receiver_chunk_len(r: *const c_void) -> i64 {
+    guard!(-1, {
+        let rx = unsafe { &*(r as *const Receiver) };
+        rx.chunk_len() as i64
     })
 }
 

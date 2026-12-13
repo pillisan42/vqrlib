@@ -88,6 +88,30 @@ class VqrReceiver {
     return _push(code, 'VqrReceiver.pushGray');
   }
 
+  /// Scans an 8-bit grayscale image for up to [maxCodes] QR codes and feeds
+  /// every readable one into the transfer.
+  ///
+  /// Multi-channel senders flash the same (phase-shifted) animation on
+  /// several QR codes at once, so one camera frame can contain any of them;
+  /// fountain decoding is order-agnostic, so ingesting all of them speeds the
+  /// transfer up. Unreadable/foreign codes are skipped individually.
+  ///
+  /// Returns [PushResult.complete] as soon as any code completes the
+  /// transfer. [maxCodes] is clamped to >= 1.
+  PushResult pushGrayMulti(
+      int width, int height, Uint8List pixels, int maxCodes) {
+    final bytes = Uint8List.fromList(pixels);
+    final code = withNativeBytes(bytes,
+        (ptr) => _ffi.vqr_receiver_push_gray_multi(
+            _ref('pushGrayMulti'),
+            width,
+            height,
+            ptr,
+            bytes.length,
+            maxCodes < 1 ? 1 : maxCodes));
+    return _push(code, 'VqrReceiver.pushGrayMulti');
+  }
+
   /// Scans an RGBA8888 image ([width] x [height]) for a QR code and feeds it.
   PushResult pushRgba(int width, int height, Uint8List pixels) {
     final bytes = Uint8List.fromList(pixels);
@@ -122,6 +146,19 @@ class VqrReceiver {
   /// Source blocks recovered so far (`-1` on error).
   int get receivedChunks =>
       _ffi.vqr_receiver_received_chunks(_ref('receivedChunks'));
+
+  /// Payload bytes carried by each wire frame, learned from the header of
+  /// the first ingested vqrlib frame. `0` until a frame arrives — or when
+  /// the loaded native library predates this export. Use it to turn
+  /// frame/chunk rates into byte rates (KB/s).
+  int get chunkLen {
+    try {
+      final v = _ffi.vqr_receiver_chunk_len(_ref('chunkLen'));
+      return v < 0 ? 0 : v;
+    } on Object {
+      return 0;
+    }
+  }
 
   /// Frames offered that contained no readable QR code.
   int get missedFrames =>

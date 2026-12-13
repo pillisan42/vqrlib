@@ -1432,6 +1432,7 @@ version = "0.1.0"
 dependencies = [
  "brotli",
  "image",
+ "rqrr",
  "txqr",
 ]
 

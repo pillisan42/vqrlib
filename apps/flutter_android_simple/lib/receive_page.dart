@@ -2,6 +2,10 @@
 /// user choose **where to save** the received data (system save dialog,
 /// Storage Access Framework — works on Android 10+ without storage
 /// permissions).
+///
+/// Multi-channel: the sender can flash the same phase-shifted animation on
+/// 1/2/4 QR codes; the "QR codes per frame" selector ingests up to that many
+/// codes from every camera frame, which speeds long transfers up.
 library;
 
 import 'dart:async';
@@ -36,6 +40,12 @@ class _ReceivePageState extends State<ReceivePage> {
   /// camera is never opened while the old one is still being released.
   Future<void>? _teardownPending;
 
+  /// Number of QR codes to ingest per camera frame (1, 2 or 4). Multi-channel
+  /// senders flash the same phase-shifted animation on several codes; a
+  /// receiver scanning them ingests every readable code in the frame, which
+  /// speeds the transfer up (fountain decoding is order-agnostic).
+  int _channels = 1;
+
   /// Non-null while a "this will take a long time" warning should show.
   String? _warning;
 
@@ -53,6 +63,10 @@ class _ReceivePageState extends State<ReceivePage> {
   /// Simple throttle: at most one decode attempt per ~80 ms.
   DateTime? _lastPushAt;
   int _framesScanned = 0;
+
+  /// Codes actually ingested (not blank/foreign frames) — the basis for the
+  /// live data-rate estimate shown next to the frame count.
+  int _ingested = 0;
 
   @override
   void dispose() {
@@ -117,6 +131,7 @@ class _ReceivePageState extends State<ReceivePage> {
         _scanning = true;
         _scanStart = DateTime.now();
         _warning = null;
+        _ingested = 0;
       });
       _updateWakelock();
       _setStatus('Scanning… point the camera at the animated QR codes.');
@@ -161,7 +176,9 @@ class _ReceivePageState extends State<ReceivePage> {
       );
 
       _framesScanned++;
-      final result = rx.pushGray(image.width, image.height, gray);
+      final result =
+          rx.pushGrayMulti(image.width, image.height, gray, _channels);
+      if (result != PushResult.skipped) _ingested++;
       if (result == PushResult.complete) {
         _onComplete(rx);
       } else if (mounted) {
@@ -174,7 +191,8 @@ class _ReceivePageState extends State<ReceivePage> {
               DateTime.now().difference(start).inMilliseconds / 1000;
           final totalSec = elapsedSec / p;
           if (totalSec > 30) {
-            final est = totalSec >= 90
+            // Seconds below a minute, minutes from 60 s up.
+            final est = totalSec >= 60
                 ? '${(totalSec / 60).toStringAsFixed(1)} min'
                 : '${totalSec.round()} s';
             setState(() => _warning =
@@ -182,10 +200,26 @@ class _ReceivePageState extends State<ReceivePage> {
                 'Keep the camera steady and the phone awake.');
           }
         }
+        // Live data-rate estimate: codes ingested per second since the scan
+        // started (blank/foreign frames don't count), plus the wire byte
+        // rate (codes/s × chunk size). Both scale with the channel count —
+        // ingesting 4 codes per frame really is ~4× the rate.
+        String rateTxt = '';
+        if (start != null) {
+          final elSec =
+              DateTime.now().difference(start).inMilliseconds / 1000;
+          if (elSec >= 1) {
+            final kbPerSec = rx.chunkLen > 0
+                ? _ingested * rx.chunkLen / 1024 / elSec
+                : null;
+            rateTxt = ' · ≈${(_ingested / elSec).toStringAsFixed(1)} codes/s'
+                '${kbPerSec != null ? ' · ≈${kbPerSec.toStringAsFixed(1)} KB/s' : ''}';
+          }
+        }
         setState(() {
           _status =
               'Scanning… ${(rx.progress * 100).toStringAsFixed(0)}% '
-              '($_framesScanned frames)';
+              '($_framesScanned frames$rateTxt)';
         });
       }
     } on Object catch (e) {
@@ -380,6 +414,33 @@ class _ReceivePageState extends State<ReceivePage> {
           if (_warning != null) ...[
             const SizedBox(height: 8),
             WarningBanner(text: _warning!),
+          ],
+          Row(
+            children: [
+              const Text('QR codes per frame:'),
+              const SizedBox(width: 12),
+              SegmentedButton<int>(
+                segments: const [
+                  ButtonSegment(value: 1, label: Text('1')),
+                  ButtonSegment(value: 2, label: Text('2')),
+                  ButtonSegment(value: 4, label: Text('4')),
+                ],
+                selected: {_channels},
+                showSelectedIcon: false,
+                onSelectionChanged: (s) =>
+                    setState(() => _channels = s.first),
+              ),
+            ],
+          ),
+          // Helper text goes BELOW the selector — beside it, the long
+          // sentence wraps and eats a lot of vertical height.
+          if (_channels > 1) ...[
+            const SizedBox(height: 4),
+            Text(
+              'Ingesting up to $_channels codes per frame — '
+              'match the sender\'s channel count.',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
           ],
           const SizedBox(height: 12),
           Expanded(
