@@ -169,7 +169,7 @@ import 'package:vqrlib/vqrlib.dart';
 
 // Send
 final sender = VqrSender(
-  Uint8List.fromList('air-gapped secret'.codeUnits),
+  Uint8List.fromList('mon_message'.codeUnits),
   config: EncodeConfig(chunkLen: 80, redundancy: 1.0, fps: 12),
 );
 for (var i = 0; i < sender.frameCount; i++) {
