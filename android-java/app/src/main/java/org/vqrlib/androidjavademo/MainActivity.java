@@ -357,14 +357,16 @@ public class MainActivity extends AppCompatActivity
     }
 
     /**
-     * Fast-mode payload per code: Tiny ~150 B (v8), Medium ~800 B (v20),
-     * High ~2930 B (v40, the most EC-L allows). Mirrors the Flutter apps.
+     * Fast-mode payload per code: Tiny ~150 B (v8), Medium ~400 B (v13),
+     * High ~800 B (v20), Very high ~2930 B (v40, the most EC-L allows).
+     * Mirrors the Flutter apps.
      */
     private int fastChunkLen() {
         switch (spDensity.getSelectedItemPosition()) {
             case 0: return 150;
-            case 1: return 800;
-            default: return 2930;
+            case 1: return 400;
+            case 2: return 800;
+            default: return 2930;   // Very high
         }
     }
 

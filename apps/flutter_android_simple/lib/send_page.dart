@@ -24,6 +24,7 @@ import 'dart:async';
 import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -51,11 +52,13 @@ class _SendPageState extends State<SendPage> {
   bool _fastMode = false;
 
   /// Fast-mode QR density: payload bytes per frame (and thus QR version).
-  /// Tiny = small, easy-to-scan codes; High = the biggest QR the spec allows
-  /// (v40/EC-L, ~2.9 KB per frame — the most data in one code).
-  static const List<int> _fastDensityChunks = [150, 800, 2930];
-  static const List<String> _fastDensityLabels = ['Tiny', 'Medium', 'High'];
-  int _fastDensity = 2; // High (current behaviour)
+  /// Tiny = small, easy-to-scan codes; Very high = the biggest QR the spec
+  /// allows (v40/EC-L, ~2.9 KB per frame — the most data in one code).
+  static const List<int> _fastDensityChunks = [150, 400, 800, 2930];
+  static const List<String> _fastDensityLabels = [
+    'Tiny', 'Medium', 'High', 'Very high',
+  ];
+  int _fastDensity = 3; // Very high (current behaviour)
 
   /// Fast-mode animation rate (the display timer and EncodeConfig.fps).
   int _fastFps = 60;
@@ -66,6 +69,12 @@ class _SendPageState extends State<SendPage> {
   // ---- Prepared animation state (plain data, no native handles) ----------
 
   /// One [Uint8List] view per frame, all sharing [_pngBuffer].
+  /// Decoded frames (see [_decodeFrames]): playback shows these instead of
+  /// re-decoding PNG bytes on every animation tick.
+  List<ui.Image>? _decoded;
+  /// PNG frames, kept only when pre-decoding was skipped for memory reasons
+  /// (huge transfers): the on-demand [Image.memory] path then bounds memory
+  /// through the image cache, at the cost of playback fps at high density.
   List<Uint8List>? _frames;
   int _frameCount = 0;
   Timer? _timer;
@@ -105,6 +114,7 @@ class _SendPageState extends State<SendPage> {
   void dispose() {
     _stopAnimation();
     _abortEncode(kill: true);
+    _disposeDecoded();
     if (_wakelockOn) {
       _wakelockOn = false;
       unawaited(WakelockPlus.disable());
@@ -133,11 +143,11 @@ class _SendPageState extends State<SendPage> {
     }
     _stopAnimation();
     _abortEncode();
+    _disposeDecoded();
     setState(() {
       _payload = bytes;
       _payloadName = f.name;
       _payloadLabel = '${f.name} (${bytes.length} bytes)';
-      _frames = null;
       _frameCount = 0;
       _warning = null;
     });
@@ -151,11 +161,11 @@ class _SendPageState extends State<SendPage> {
     if (payload == null || _preparing) return;
     _stopAnimation();
     _abortEncode();
+    _disposeDecoded();
 
     final gen = ++_encodeGen;
     setState(() {
       _preparing = true;
-      _frames = null;
       _frameCount = 0;
       _warning = null;
       _status = 'Encoding payload… (large files take a while)';
@@ -210,12 +220,14 @@ class _SendPageState extends State<SendPage> {
           List<int>.from(m['offsets'] as List<Object?>)
               .cast<int>(),
         );
-        setState(() {
-          _frames = frames;
-          _frameCount = m['frames'] as int;
-          _frame = 0;
-          _channelPerm = null;
-          _preparing = false;
+        final count = m['frames'] as int;
+
+        void finish() {
+          setState(() {
+            _frameCount = count;
+            _frame = 0;
+            _channelPerm = null;
+            _preparing = false;
           final wireKb = (m['wire'] as int) / 1024;
           final loopS = (m['loopMs'] as int) / 1000;
           // Seconds below a minute, minutes from 60 s up.
@@ -250,9 +262,38 @@ class _SendPageState extends State<SendPage> {
                 'this transfer will take several minutes. Keep the receiver '
                 'scanning and the screen on.';
           }
-        });
-        _startAnimation();
-        _updateWakelock();
+          });
+          _startAnimation();
+          _updateWakelock();
+        }
+
+        // Pre-decode every frame before animating (see [_decodeFrames]):
+        // per-tick PNG decoding is what stalls High/Very-high playback —
+        // but only when the decoded frames fit the memory budget. Huge
+        // transfers fall back to on-demand Image.memory decoding.
+        final estBytes = count * _decodeMaxWidth * _decodeMaxWidth * 4;
+        if (estBytes <= _preDecodeBudgetBytes) {
+          unawaited(_decodeFrames(frames).then((images) {
+            if (!mounted || gen != _encodeGen) {
+              for (final im in images) {
+                im.dispose();
+              }
+              return;
+            }
+            setState(() {
+              _disposeDecoded();
+              _frames = null;
+              _decoded = images;
+            });
+            finish();
+          }));
+        } else {
+          setState(() {
+            _disposeDecoded();
+            _frames = frames;
+          });
+          finish();
+        }
       case 'cancelled':
         _cleanupEncode();
         setState(() {
@@ -360,15 +401,72 @@ class _SendPageState extends State<SendPage> {
   /// The phase-shifted QR for channel [c]: same frame loop as every other
   /// channel, but starting at frame `c · frameCount / _channels`.
   Widget _qrFor(int c) {
-    final frames = _frames;
-    if (frames == null || _frameCount == 0) return const SizedBox.shrink();
+    if (_frameCount == 0) return const SizedBox.shrink();
     final idx = _channelFrame(c);
+    final images = _decoded;
+    if (images != null) {
+      return RawImage(
+        image: images[idx],
+        fit: BoxFit.contain,
+        filterQuality: FilterQuality.none,
+      );
+    }
+    final frames = _frames;
+    if (frames == null) return const SizedBox.shrink();
     return Image.memory(
       frames[idx],
       fit: BoxFit.contain,
       filterQuality: FilterQuality.none,
       gaplessPlayback: true,
     );
+  }
+
+  /// Free the pre-decoded frames (called on every reset/restart/dispose).
+  void _disposeDecoded() {
+    final images = _decoded;
+    if (images == null) return;
+    for (final im in images) {
+      im.dispose();
+    }
+    _decoded = null;
+  }
+
+  /// Largest decode width for pre-decoded frames. Native sizes are ~1100 px
+  /// at Very-high density; capping keeps the decoded-frame memory bounded
+  /// while staying well above what the phone screen shows.
+  static const int _decodeMaxWidth = 1024;
+
+  /// Pre-decode only when the estimated decoded-frame memory stays under
+  /// this budget (~192 MB); larger transfers fall back to on-demand
+  /// Image.memory decoding so the image cache can bound memory.
+  static const int _preDecodeBudgetBytes = 192 * 1024 * 1024;
+
+  /// Decode every PNG frame into a [ui.Image] BEFORE animating.
+  ///
+  /// Showing raw PNG bytes via [Image.memory] forces a background decode on
+  /// every animation tick: the image cache misses on multi-megabyte frames
+  /// (and evicts them again), so at High/Very-high density the playback fps
+  /// collapses to the decode rate. Pre-decoding once makes each tick a pure
+  /// texture swap.
+  Future<List<ui.Image>> _decodeFrames(List<Uint8List> frames) async {
+    final images = <ui.Image>[];
+    try {
+      for (var i = 0; i < frames.length; i++) {
+        final codec = await ui.instantiateImageCodec(
+          frames[i],
+          targetWidth: _decodeMaxWidth,
+        );
+        final next = await codec.getNextFrame();
+        images.add(next.image);
+        codec.dispose();
+      }
+    } on Object catch (_) {
+      for (final im in images) {
+        im.dispose();
+      }
+      rethrow;
+    }
+    return images;
   }
 
   /// 2 or 4 phase-shifted channels side by side, in fixed square cells
@@ -416,8 +514,14 @@ class _SendPageState extends State<SendPage> {
 
   @override
   Widget build(BuildContext context) {
-    final png = _frameCount > 0 && _frames != null
-        ? _frames![_frame % _frameCount]
+    final images = _decoded;
+    final img = _frameCount > 0 && images != null
+        ? images[_frame % _frameCount]
+        : null;
+    // Fallback path for transfers too big to pre-decode (see done handler).
+    final frames = _frames;
+    final png = _frameCount > 0 && images == null && frames != null
+        ? frames[_frame % _frameCount]
         : null;
 
     return Padding(
@@ -493,29 +597,37 @@ class _SendPageState extends State<SendPage> {
           ),
           if (_fastMode) ...[
             const SizedBox(height: 8),
+            // Two stacked rows (density / fps): one Row holding both
+            // segmented buttons plus the hint overflows on phone widths.
             Row(
               children: [
                 const Text('Density:'),
                 const SizedBox(width: 12),
-                SegmentedButton<int>(
-                  segments: [
-                    for (var i = 0; i < _fastDensityLabels.length; i++)
-                      ButtonSegment(value: i, label: Text(_fastDensityLabels[i])),
-                  ],
-                  selected: {_fastDensity},
-                  showSelectedIcon: false,
-                  onSelectionChanged: _preparing
-                      ? null
-                      : (s) {
-                          _stopAnimation();
-                          setState(() => _fastDensity = s.first);
-                          if (_payload != null) {
-                            // Re-encode immediately so the preview matches.
-                            _start();
-                          }
-                        },
+                Expanded(
+                  child: SegmentedButton<int>(
+                    segments: [
+                      for (var i = 0; i < _fastDensityLabels.length; i++)
+                        ButtonSegment(value: i, label: Text(_fastDensityLabels[i])),
+                    ],
+                    selected: {_fastDensity},
+                    showSelectedIcon: false,
+                    onSelectionChanged: _preparing
+                        ? null
+                        : (s) {
+                            _stopAnimation();
+                            setState(() => _fastDensity = s.first);
+                            if (_payload != null) {
+                              // Re-encode immediately so the preview matches.
+                              _start();
+                            }
+                          },
+                  ),
                 ),
-                const SizedBox(width: 12),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
                 const Text('FPS:'),
                 const SizedBox(width: 8),
                 SegmentedButton<int>(
@@ -543,7 +655,8 @@ class _SendPageState extends State<SendPage> {
                     // ~bytes per QR code and the resulting QR version
                     // (payload + ~16 B wire header, EC-L).
                     ['~150 B/code (v8) — scans from afar',
-                     '~800 B/code (v20) — balanced',
+                     '~400 B/code (v13) — balanced',
+                     '~800 B/code (v20) — high capacity',
                      '~2.9 KB/code (v40) — most data per code, '
                      'needs a sharp camera']
                         [_fastDensity],
@@ -624,20 +737,27 @@ class _SendPageState extends State<SendPage> {
                             style: const TextStyle(color: Colors.grey)),
                       ],
                     )
-                  : png == null
-                      ? const Text('Load a file, then press START.',
-                          style: TextStyle(color: Colors.grey))
-                      : _channels == 1
-                          ? Image.memory(
-                              png,
+                  : img != null
+                      ? (_channels == 1
+                          ? RawImage(
+                              image: img,
                               fit: BoxFit.contain,
                               filterQuality: FilterQuality.none,
-                              // Keep the previous frame on screen until the
-                              // new one is decoded — no white flash between
-                              // QR codes.
-                              gaplessPlayback: true,
                             )
-                          : _channelGrid(),
+                          : _channelGrid())
+                      : png != null
+                          ? (_channels == 1
+                              ? Image.memory(
+                                  png,
+                                  fit: BoxFit.contain,
+                                  filterQuality: FilterQuality.none,
+                                  // Keep the previous frame on screen until
+                                  // the new one is decoded — no white flash.
+                                  gaplessPlayback: true,
+                                )
+                              : _channelGrid())
+                          : const Text('Load a file, then press START.',
+                              style: TextStyle(color: Colors.grey)),
             ),
           ),
           if (_status.isNotEmpty && !_preparing)

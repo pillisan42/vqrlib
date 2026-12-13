@@ -35,11 +35,13 @@ class _SendPageState extends State<SendPage> {
   bool _fastMode = false;
 
   /// Fast-mode QR density: payload bytes per frame (QR version follows).
-  /// Tiny = small, easy-to-scan codes; High = the biggest QR the spec allows
-  /// (v40/EC-L, ~2.9 KB per frame — the most data in one code).
-  static const List<int> _fastDensityChunks = [150, 800, 2930];
-  static const List<String> _fastDensityLabels = ['Tiny', 'Medium', 'High'];
-  int _fastDensity = 2; // High
+  /// Tiny = small, easy-to-scan codes; Very high = the biggest QR the spec
+  /// allows (v40/EC-L, ~2.9 KB per frame — the most data in one code).
+  static const List<int> _fastDensityChunks = [150, 400, 800, 2930];
+  static const List<String> _fastDensityLabels = [
+    'Tiny', 'Medium', 'High', 'Very high',
+  ];
+  int _fastDensity = 3; // Very high
 
   /// Fast-mode animation rate (display timer and EncodeConfig.fps).
   int _fastFps = 60;
@@ -442,8 +444,9 @@ class _SendPageState extends State<SendPage> {
             child: Text(
               [
                 'Tiny: ~150 B/code (v8) — scans from afar',
-                'Medium: ~800 B/code (v20) — balanced',
-                'High: ~2.9 KB/code (v40) — most data per code, '
+                'Medium: ~400 B/code (v13) — balanced',
+                'High: ~800 B/code (v20) — high capacity',
+                'Very high: ~2.9 KB/code (v40) — most data per code, '
                     'needs a sharp camera',
               ][_fastDensity],
               style: Theme.of(context).textTheme.bodySmall,

@@ -168,8 +168,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun isFastMode() = spMode.selectedItemPosition == 1
 
-    /** Fast-mode payload per code: Tiny ~150 B (v8), Medium ~800 B (v20), High ~2930 B (v40/EC-L max). */
-    private fun fastChunkLen() = intArrayOf(150, 800, 2930)[spDensity.selectedItemPosition.coerceIn(0, 2)]
+    /** Fast-mode payload per code: Tiny ~150 B (v8), Medium ~400 B (v13), High ~800 B (v20), Very high ~2930 B (v40/EC-L max). */
+    private fun fastChunkLen() = intArrayOf(150, 400, 800, 2930)[spDensity.selectedItemPosition.coerceIn(0, 3)]
 
     private fun updateFastControls() {
         val fast = isFastMode()

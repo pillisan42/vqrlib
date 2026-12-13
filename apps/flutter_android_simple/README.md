@@ -24,9 +24,10 @@ Both pages have a **Robust / Fast** segmented control:
   picks the QR size:
   - **Tiny** — ~150 B per code (v8): small, scannable from a distance or on
     a tiny screen.
-  - **Medium** — ~800 B per code (v20): balanced.
-  - **High** — ~2.9 KB per code (v40, EC-L — the most data a single QR can
-    hold): fastest transfers, but needs a sharp camera and a reasonably
+  - **Medium** — ~400 B per code (v13): balanced.
+  - **High** — ~800 B per code (v20): high capacity.
+  - **Very high** — ~2.9 KB per code (v40, EC-L — the most data a single QR
+    can hold): fastest transfers, but needs a sharp camera and a reasonably
     large display; fall back to a lower density or Robust when scanning
     proves unreliable.
 

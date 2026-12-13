@@ -9,8 +9,9 @@
 
     <string-array name="densities">
         <item>Tiny (~150 B)</item>
-        <item>Medium (~800 B)</item>
-        <item>High (~2.9 KB)</item>
+        <item>Medium (~400 B)</item>
+        <item>High (~800 B)</item>
+        <item>Very high (~2.9 KB)</item>
     </string-array>
 
     <string-array name="fast_fps">
