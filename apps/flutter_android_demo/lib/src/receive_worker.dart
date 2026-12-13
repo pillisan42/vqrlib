@@ -282,11 +282,14 @@ void _recvEntry(SendPort ui) {
           lastVerdict = result.name;
 
           if (result == PushResult.complete) {
+            // Sender-suggested filename, read before the payload is taken out.
+            final suggestedName = r.filename;
             final payload = r.takeData();
             ui.send({
               'ev': RecvEv.completed,
               'decodeIsolate': isolateName,
               'payload': payload ?? Uint8List(0),
+              'filename': suggestedName,
               'framesPushed': framesPushed,
               'totalChunks': r.totalChunks,
               'receivedChunks': r.receivedChunks,

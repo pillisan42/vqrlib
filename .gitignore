@@ -38,3 +38,6 @@ apps/**/pubspec.lock
 Thumbs.db
 *.log
 tmp/
+
+# Web receiver test artifacts
+web/frames.bin

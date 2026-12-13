@@ -60,6 +60,9 @@ pub struct Receiver {
     config: DecodeConfig,
     complete: bool,
     data: Option<Vec<u8>>,
+    /// Filename suggested by the sender, when the transfer carried a vqrlib
+    /// envelope with one. See [`Receiver::filename`].
+    filename: Option<String>,
     /// Frames offered that yielded no QR code — a useful liveness signal for the UI.
     missed_frames: u64,
     /// Frames successfully read as QR codes.
@@ -85,6 +88,7 @@ impl Receiver {
             config,
             complete: false,
             data: None,
+            filename: None,
             missed_frames: 0,
             scanned_frames: 0,
             foreign_frames: 0,
@@ -149,7 +153,27 @@ impl Receiver {
         match added {
             Ok(true) => {
                 self.complete = true;
-                self.data = self.decoder.data().map(<[u8]>::to_vec);
+                // Unwrap the optional vqrlib envelope (brotli + filename).
+                // Legacy senders transmit a bare payload; that passes through
+                // `envelope::unwrap` unchanged with no filename.
+                match self.decoder.data() {
+                    Some(raw) => match crate::envelope::unwrap(raw) {
+                        Ok(unwrapped) => {
+                            self.filename = unwrapped.filename;
+                            self.data = Some(unwrapped.data);
+                        }
+                        // A corrupt envelope must not fail a completed transfer:
+                        // surface the raw bytes instead.
+                        Err(_) => {
+                            self.filename = None;
+                            self.data = Some(raw.to_vec());
+                        }
+                    },
+                    None => {
+                        self.filename = None;
+                        self.data = None;
+                    }
+                }
                 Ok(PushOutcome::Complete)
             }
             Ok(false) => Ok(PushOutcome::Accepted),
@@ -270,8 +294,17 @@ impl Receiver {
     }
 
     /// The reconstructed payload, once complete.
+    ///
+    /// When the sender used brotli compression the payload here is already
+    /// decompressed — callers never see the compressed form.
     pub fn data(&self) -> Option<&[u8]> {
         self.data.as_deref()
+    }
+
+    /// The filename the sender proposed, once complete — if the transfer carried
+    /// one. Use it to pre-fill save dialogs with the original name.
+    pub fn filename(&self) -> Option<&str> {
+        self.filename.as_deref()
     }
 
     /// Takes the payload out, leaving the receiver empty.
@@ -318,6 +351,7 @@ impl Receiver {
         self.decoder = txqr::Decoder::new(self.config.scheme.to_txqr());
         self.complete = false;
         self.data = None;
+        self.filename = None;
         self.missed_frames = 0;
         self.scanned_frames = 0;
         self.foreign_frames = 0;

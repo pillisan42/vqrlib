@@ -10,6 +10,7 @@ import android.util.Log
 import android.util.Size
 import android.view.View
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.ProgressBar
@@ -46,6 +47,7 @@ class MainActivity : AppCompatActivity() {
     // --- send mode ----------------------------------------------------------
     private lateinit var etPayload: EditText
     private lateinit var etFps: EditText
+    private lateinit var cbBrotli: CheckBox
     private lateinit var btnSendStart: Button
     private lateinit var btnSendStop: Button
     private lateinit var ivQr: ImageView
@@ -82,6 +84,7 @@ class MainActivity : AppCompatActivity() {
 
         etPayload = findViewById(R.id.etPayload)
         etFps = findViewById(R.id.etFps)
+        cbBrotli = findViewById(R.id.cbBrotli)
         btnSendStart = findViewById(R.id.btnSendStart)
         btnSendStop = findViewById(R.id.btnSendStop)
         ivQr = findViewById(R.id.ivQr)
@@ -144,9 +147,11 @@ class MainActivity : AppCompatActivity() {
 
         try {
             // ONE sender handle for the whole loop, reused frame after frame.
+            // No file is involved in this demo, so no filename is suggested;
+            // the brotli checkbox opts into the compression envelope.
             val s = VqrSender(payload, /*scheme*/ 0, /*chunkLen*/ -1, /*redundancy*/ -1f,
-                    /*compressed*/ true, /*ecLevel*/ -1, /*scale*/ -1, /*quietZone*/ -1,
-                    /*fps*/ fps)
+                    /*compressed*/ true, /*brotli*/ cbBrotli.isChecked, /*filename*/ null,
+                    /*ecLevel*/ -1, /*scale*/ -1, /*quietZone*/ -1, /*fps*/ fps)
             sender = s
             frameCount = s.frameCount()
             frameIndex = 0
@@ -306,13 +311,16 @@ class MainActivity : AppCompatActivity() {
             when (rc) {
                 VqrReceiver.RESULT_COMPLETE -> {
                     receiveCompleted = true
+                    // Sender-suggested filename, read before the payload is taken.
+                    val suggested = rx.filename()
                     val data = rx.takeData()
                     val text = data?.toString(Charsets.UTF_8)
                     runOnUiThread {
                         pbProgress.progress = 100
-                        tvRecvStatus.text = "COMPLETE — received ${data?.size ?: 0} bytes"
+                        tvRecvStatus.text = "COMPLETE — received ${data?.size ?: 0} bytes" +
+                                (suggested?.let { "  ($it)" } ?: "")
                         tvResult.text = text ?: "<binary payload>"
-                        Log.i(tag, "transfer complete: ${data?.size ?: 0} bytes")
+                        Log.i(tag, "transfer complete: ${data?.size ?: 0} bytes, file=${suggested ?: "none"}")
                     }
                 }
                 VqrReceiver.RESULT_ACCEPTED -> {

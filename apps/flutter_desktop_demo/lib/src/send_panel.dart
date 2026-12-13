@@ -43,6 +43,7 @@ class _SendPanelState extends State<SendPanel> {
   EcLevel _ec = EcLevel.medium;
   double _fps = 12;
   double _scale = 6;
+  bool _brotli = false; // brotli envelope compression (button in Encoder section)
 
   bool _running = false;
   bool _busy = false;
@@ -65,6 +66,10 @@ class _SendPanelState extends State<SendPanel> {
     scale: _scale.round(),
     quietZone: 4,
     fps: _fps.round(),
+    brotli: _brotli,
+    // When a file is loaded, its name travels in the transfer so the
+    // receiver can propose the original name when saving.
+    filename: _fileName,
   );
 
   @override
@@ -366,6 +371,38 @@ class _SendPanelState extends State<SendPanel> {
                     12,
                     (v) => setState(() => _scale = v),
                     '${_scale.round()} px/module',
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Row(
+                      children: [
+                        Text(
+                          'Compression',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                        const SizedBox(width: 12),
+                        FilterChip(
+                          label: const Text('Brotli'),
+                          selected: _brotli,
+                          onSelected: _running
+                              ? null
+                              : (v) => setState(() => _brotli = v),
+                          avatar: Icon(
+                            _brotli ? Icons.compress : Icons.compress_outlined,
+                            size: 18,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _brotli
+                                ? 'payload brotli-compressed; receiver decompresses automatically'
+                                : 'off',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                   const Divider(height: 28),
                   Row(

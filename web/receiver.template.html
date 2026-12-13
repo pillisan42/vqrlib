@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vqrlib — receive</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    font-family: system-ui, sans-serif;
+    max-width: 720px; margin: 0 auto; padding: 16px;
+    background: light-dark(#fafafa, #111); color: light-dark(#111, #eee);
+  }
+  h1 { font-size: 1.3rem; }
+  video, canvas { width: 100%; border-radius: 12px; background: #000; }
+  canvas { display: none; }
+  .row { display: flex; gap: 8px; align-items: center; margin: 12px 0; flex-wrap: wrap; }
+  button, select {
+    font: inherit; padding: 10px 16px; border-radius: 10px;
+    border: 1px solid light-dark(#bbb, #444);
+    background: light-dark(#fff, #222); color: inherit; cursor: pointer;
+  }
+  button.primary { background: #0f766e; border-color: #0f766e; color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  #status { min-height: 1.4em; font-size: .95rem; }
+  #progressWrap { height: 10px; border-radius: 5px; background: light-dark(#ddd, #333); overflow: hidden; }
+  #progress { height: 100%; width: 0%; background: #0f766e; transition: width .2s; }
+  #result {
+    display: none; margin-top: 16px; padding: 12px; border-radius: 12px;
+    background: light-dark(#eef, #1a1a2a); word-break: break-all;
+    max-height: 40vh; overflow: auto; white-space: pre-wrap; font-family: monospace; font-size: .85rem;
+  }
+  .hint { font-size: .8rem; opacity: .7; }
+</style>
+</head>
+<body>
+<h1>vqrlib — receive</h1>
+<p class="hint">
+  Point the camera at a vqrlib sender (animated QR codes). Everything runs
+  locally in this page — no server, nothing is uploaded. Camera access needs
+  a secure context: opening this file directly (file://) or from
+  http(s)://localhost both work.
+</p>
+
+<div class="row">
+  <button id="startBtn" class="primary">Start camera</button>
+  <button id="stopBtn" disabled>Stop</button>
+  <select id="scheme" title="Must match the sender">
+    <option value="0" selected>fast (RaptorQ)</option>
+    <option value="1">compat (Go txqr)</option>
+  </select>
+</div>
+
+<video id="video" playsinline muted></video>
+<canvas id="canvas"></canvas>
+
+<div class="row"><div id="progressWrap" style="flex:1"><div id="progress"></div></div><span id="pct">0%</span></div>
+<div id="status">Idle.</div>
+
+<div id="resultWrap" style="display:none">
+  <div class="row">
+    <button id="downloadBtn">Download file</button>
+    <button id="copyBtn">Copy text</button>
+  </div>
+  <div id="result"></div>
+</div>
+
+<script>
+"use strict";
+// ---------------------------------------------------------------------------
+// vqrlib receiver, single file. The Rust core (vqrlib-wasm) is embedded below
+// as base64; regenerate this file with scripts/build-web-receiver.ps1.
+// ---------------------------------------------------------------------------
+const WASM_B64 = "__WASM_B64__";
+
+const $ = (id) => document.getElementById(id);
+const video = $("video"), canvas = $("canvas"), statusEl = $("status");
+let wasm = null, stream = null, loopTimer = null, framePtr = 0, frameCap = 0;
+let running = false;
+
+function setStatus(msg) { statusEl.textContent = msg; }
+
+function b64ToBytes(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+async function initWasm() {
+  if (wasm) return wasm;
+  const { instance } = await WebAssembly.instantiate(b64ToBytes(WASM_B64), {});
+  wasm = instance.exports;
+  const scheme = parseInt($("scheme").value, 10);
+  if (wasm.vqr_wasm_init(scheme) !== 0) throw new Error(errstr());
+  return wasm;
+}
+
+function errstr() {
+  const p = wasm.vqr_wasm_last_error();
+  if (!p) return "unknown error";
+  const mem = new Uint8Array(wasm.memory.buffer);
+  let end = p;
+  while (mem[end] !== 0) end++;
+  return new TextDecoder().decode(mem.slice(p, end));
+}
+
+// Grayscale (Rec.601 luma) of the current video frame, downscaled to <=640px
+// wide for decode speed. Returns {w, h, data: Uint8Array}.
+function grabGray() {
+  const vw = video.videoWidth, vh = video.videoHeight;
+  if (!vw || !vh) return null;
+  const w = Math.min(640, vw);
+  const h = Math.round(w * vh / vw);
+  canvas.width = w; canvas.height = h;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(video, 0, 0, w, h);
+  const rgba = ctx.getImageData(0, 0, w, h).data;
+  const gray = new Uint8Array(w * h);
+  for (let i = 0, j = 0; i < rgba.length; i += 4, j++) {
+    gray[j] = (rgba[i] * 299 + rgba[i + 1] * 587 + rgba[i + 2] * 114 / 1000) | 0;
+  }
+  return { w, h, data: gray };
+}
+
+function ensureFrameCap(w, h) {
+  const need = w * h;
+  if (need <= frameCap) return;
+  if (framePtr) wasm.vqr_wasm_free(framePtr, frameCap);
+  frameCap = need;
+  framePtr = wasm.vqr_wasm_alloc(frameCap);
+}
+
+function tick() {
+  if (!running) return;
+  try {
+    const f = grabGray();
+    if (f) {
+      ensureFrameCap(f.w, f.h);
+      // Fresh view every tick: the wasm memory may have grown since the
+      // buffer was allocated, which would detach an older view.
+      new Uint8Array(wasm.memory.buffer, framePtr, frameCap).set(f.data);
+      const code = wasm.vqr_wasm_push_gray(f.w, f.h, framePtr);
+      if (code < 0) { setStatus("Error: " + errstr()); stop(); return; }
+      if (code === 2) { onComplete(); return; }
+      const pct = Math.round(wasm.vqr_wasm_progress() * 100);
+      $("progress").style.width = pct + "%";
+      $("pct").textContent = pct + "%";
+      setStatus("Scanning… " + pct + "%");
+    }
+  } catch (e) {
+    setStatus("Error: " + e.message);
+    stop();
+    return;
+  }
+  loopTimer = setTimeout(tick, 90); // ~11 fps decode attempts
+}
+
+let lastResult = null; // Uint8List of the received payload
+let lastFilename = null; // sender-suggested filename, or null
+
+// Read the sender-suggested filename (UTF-8) out of the wasm receiver.
+// Sanitized to a bare file name: no path components, no control characters.
+function readSuggestedFilename() {
+  try {
+    const len = wasm.vqr_wasm_filename_len();
+    const ptr = wasm.vqr_wasm_filename_ptr();
+    if (!len || ptr === 0 || !wasm.vqr_wasm_filename_ptr) return null;
+    let name = new TextDecoder("utf-8", { fatal: false })
+      .decode(new Uint8Array(wasm.memory.buffer, ptr, len));
+    // Keep only the last path component (sender may have sent a full path).
+    name = name.split(/[\\/]/).pop() || "";
+    // Strip control characters and anything the OS dislikes in file names.
+    name = name.replace(/[\u0000-\u001f<>:"|?*]/g, "").trim();
+    if (!name || name === "." || name === "..") return null;
+    return name.slice(0, 200);
+  } catch (_) {
+    return null;
+  }
+}
+
+function onComplete() {
+  running = false;
+  clearTimeout(loopTimer);
+  $("progress").style.width = "100%";
+  $("pct").textContent = "100%";
+  const len = wasm.vqr_wasm_data_len();
+  const ptr = wasm.vqr_wasm_data_ptr();
+  lastResult = new Uint8Array(wasm.memory.buffer, ptr, len).slice();
+  lastFilename = readSuggestedFilename();
+  stopCamera();
+  showResult(lastResult);
+  setStatus("Received " + len + " bytes"
+    + (lastFilename ? " (" + lastFilename + ")" : "") + ".");
+}
+
+function showResult(bytes) {
+  // Show as text when it looks like text, otherwise offer the download.
+  let text = null;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch (_) { text = null; }
+
+  $("resultWrap").style.display = "block";
+  const res = $("result");
+  if (text !== null) {
+    res.style.display = "block";
+    res.textContent = text;
+    $("copyBtn").style.display = "";
+  } else {
+    res.style.display = "none";
+    $("copyBtn").style.display = "none";
+  }
+  $("downloadBtn").dataset.size = String(bytes.length);
+}
+
+$("downloadBtn").addEventListener("click", () => {
+  if (!lastResult) return;
+  const blob = new Blob([lastResult], { type: "application/octet-stream" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  // Propose the original file name the sender encoded, when there is one.
+  a.download = lastFilename || "vqrlib-received.bin";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+});
+
+$("copyBtn").addEventListener("click", async () => {
+  if (!lastResult) return;
+  try {
+    await navigator.clipboard.writeText(new TextDecoder().decode(lastResult));
+    setStatus("Copied to clipboard.");
+  } catch (e) {
+    setStatus("Copy failed: " + e.message);
+  }
+});
+
+async function startCamera() {
+  try {
+    await initWasm();
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: false,
+    });
+    video.srcObject = stream;
+    await video.play();
+    running = true;
+    $("startBtn").disabled = true;
+    $("stopBtn").disabled = false;
+    $("resultWrap").style.display = "none";
+    $("progress").style.width = "0%";
+    $("pct").textContent = "0%";
+    setStatus("Scanning… point the camera at the animated QR codes.");
+    tick();
+  } catch (e) {
+    setStatus("Could not start: " + e.message);
+  }
+}
+
+function stopCamera() {
+  running = false;
+  clearTimeout(loopTimer);
+  if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
+  video.srcObject = null;
+  $("startBtn").disabled = false;
+  $("stopBtn").disabled = true;
+}
+
+$("startBtn").addEventListener("click", startCamera);
+$("stopBtn").addEventListener("click", () => { stopCamera(); setStatus("Stopped."); });
+$("scheme").addEventListener("change", async () => {
+  // Re-init the receiver with the newly selected scheme.
+  if (wasm) {
+    wasm.vqr_wasm_reset();
+    if (wasm.vqr_wasm_init(parseInt($("scheme").value, 10)) !== 0) setStatus(errstr());
+  }
+});
+window.addEventListener("beforeunload", () => { stopCamera(); if (framePtr && wasm) wasm.vqr_wasm_free(framePtr, frameCap); });
+</script>
+</body>
+</html>

@@ -215,12 +215,15 @@ void _recvEntry(SendPort ui) {
       final result = r.pushGray(frame.width, frame.height, frame.bytes);
 
       if (result == PushResult.complete) {
+        // Read the sender-suggested filename BEFORE taking the payload out.
+        final suggestedName = r.filename;
         final payload = r.takeData();
         stopTimer();
         closeCapture();
         ui.send({
           'ev': RecvEv.completed,
           'payload': payload ?? Uint8List(0),
+          'filename': suggestedName,
           'framesPushed': framesPushed,
           'missed': r.missedFrames,
           'foreign': r.foreignFrames,

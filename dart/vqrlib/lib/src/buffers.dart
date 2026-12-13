@@ -22,6 +22,7 @@ import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 
+import 'encode_config.dart';
 import 'generated/vqr_bindings.g.dart';
 
 /// Copies a Rust-allocated buffer into a Dart [Uint8List] and releases it with
@@ -154,6 +155,30 @@ T withEncodeConfigStruct<T>(
   try {
     return body(ptr);
   } finally {
+    calloc.free(ptr);
+  }
+}
+
+/// Runs [body] with a [VqrEncodeConfig] struct filled from [config], including
+/// the UTF-8 bytes of `config.filename` (allocated here, freed in `finally`).
+///
+/// The filename bytes stay alive for the whole of [body], so any FFI call inside
+/// it (e.g. `vqr_sender_new`) sees a valid pointer.
+T withEncodeConfig<T>(
+    EncodeConfig config, T Function(Pointer<VqrEncodeConfig> ptr) body) {
+  final ptr = calloc<VqrEncodeConfig>(1);
+  final name = config.filename;
+  final nameBytes = (name == null || name.isEmpty) ? const <int>[] : utf8.encode(name);
+  Pointer<Uint8> namePtr = nullptr;
+  try {
+    if (nameBytes.isNotEmpty) {
+      namePtr = calloc<Uint8>(nameBytes.length);
+      namePtr.asTypedList(nameBytes.length).setAll(0, nameBytes);
+    }
+    config.applyTo(ptr, filenamePtr: namePtr, filenameLen: nameBytes.length);
+    return body(ptr);
+  } finally {
+    if (namePtr != nullptr) calloc.free(namePtr);
     calloc.free(ptr);
   }
 }

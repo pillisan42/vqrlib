@@ -24,6 +24,8 @@ public final class VqrLib {
                 c.chunkLen(),
                 c.redundancy(),
                 c.compressed(),
+                c.brotli(),
+                c.filename(),
                 c.ecLevel() == null ? -1 : c.ecLevel().code(),
                 c.scale(),
                 c.quietZone(),
@@ -43,7 +45,8 @@ public final class VqrLib {
     private static native String nativeVersion();
 
     private static native byte[] nativeEncodeGif(byte[] data, int scheme, int chunkLen, float redundancy,
-                                                 boolean compressed, int ecLevel, int scale, int quietZone, int fps);
+                                                 boolean compressed, boolean brotli, String filename,
+                                                 int ecLevel, int scale, int quietZone, int fps);
 
     private static native byte[] nativeDecodeGifFile(String path, int scheme);
 

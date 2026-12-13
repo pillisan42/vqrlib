@@ -96,6 +96,12 @@ typedef struct {
     int32_t chunk_len;    /* payload bytes/frame;   <= 0 -> 100         */
     float   redundancy;   /* repair frames/source, Fast only; <0 -> 0.5 */
     int32_t compressed;   /* -1 -> library default, 0 off, 1 on        */
+    int32_t brotli;       /* -1 -> default (off), 0 off, 1 on (envelope) */
+    /* Suggested filename (UTF-8) the receiver should propose when saving.
+     * NULL / filename_len == 0 -> none. Must stay alive until the call
+     * returns; the bytes are copied into the transfer. */
+    const uint8_t *filename;
+    size_t         filename_len;
     int32_t ec_level;     /* VQR_EC_*; < 0 -> M                         */
     int32_t scale;        /* pixels per QR module; <= 0 -> 6            */
     int32_t quiet_zone;   /* white border in modules; < 0 -> 4          */
@@ -192,6 +198,12 @@ uint8_t *vqr_receiver_take_data(VqrReceiver *receiver, size_t *out_len);
 
 /* Clears all state for a brand-new transfer. */
 void vqr_receiver_reset(VqrReceiver *receiver);
+
+/* Sender-suggested filename (UTF-8, not NUL-terminated). len() returns 0 when
+ * the transfer carried none, -1 on error. bytes() returns NULL when there is
+ * none. Valid until the receiver is reset / completes another transfer. */
+int64_t    vqr_receiver_filename_len(const VqrReceiver *receiver);
+const uint8_t *vqr_receiver_filename_bytes(const VqrReceiver *receiver);
 
 /* --------------------------------------------------------------- one-shot */
 

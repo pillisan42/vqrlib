@@ -71,6 +71,18 @@ class _ReceivePanelState extends State<ReceivePanel> {
 
   Uint8List? _payload;
   bool _payloadIsText = false;
+
+  /// Sender-suggested file name for the save dialog (null = guess from content).
+  String? _receivedName;
+
+  /// Reduce a sender-proposed path to a safe bare file name, or null.
+  static String? _sanitizeFileName(String? name) {
+    if (name == null || name.isEmpty) return null;
+    var bare = name.split(RegExp(r'[\\/]')).last.trim();
+    bare = bare.replaceAll(RegExp(r'[\u0000-\u001f<>:"|?*]'), '');
+    if (bare.isEmpty || bare == '.' || bare == '..') return null;
+    return bare.length > 120 ? bare.substring(bare.length - 120) : bare;
+  }
   String _payloadText = '';
   String? _savedPath;
 
@@ -106,6 +118,7 @@ class _ReceivePanelState extends State<ReceivePanel> {
             _missed = 0;
             _foreign = 0;
             _payload = null;
+            _receivedName = null;
             _savedPath = null;
           });
         }
@@ -168,6 +181,8 @@ class _ReceivePanelState extends State<ReceivePanel> {
             _payload = payload;
             _payloadIsText = isText;
             _payloadText = text;
+            // Propose the original file name the sender encoded, when there is one.
+            _receivedName = _sanitizeFileName(e['filename'] as String?);
             _framesPushed = e['framesPushed']! as int;
             _missed = e['missed']! as int;
             _foreign = e['foreign']! as int;
@@ -189,6 +204,7 @@ class _ReceivePanelState extends State<ReceivePanel> {
             _receivedChunks = 0;
             _framesPushed = e['framesPushed'] as int? ?? 0;
             _payload = null;
+            _receivedName = null;
             _savedPath = null;
             if (e['ev'] == RecvEv.reset) {
               _preview = null;
@@ -263,7 +279,8 @@ class _ReceivePanelState extends State<ReceivePanel> {
     if (payload == null) return;
     final path = await FilePicker.platform.saveFile(
       dialogTitle: 'Save received payload',
-      fileName: _payloadIsText ? 'received.txt' : 'received.bin',
+      fileName: _receivedName ??
+          (_payloadIsText ? 'received.txt' : 'received.bin'),
     );
     if (path == null) return;
     try {

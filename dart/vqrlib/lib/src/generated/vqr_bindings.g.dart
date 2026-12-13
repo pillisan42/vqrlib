@@ -540,6 +540,37 @@ class VqrNative {
   late final _vqr_receiver_reset = _vqr_receiver_resetPtr
       .asFunction<void Function(ffi.Pointer<VqrReceiver>)>();
 
+  int vqr_receiver_filename_len(
+    ffi.Pointer<VqrReceiver> receiver,
+  ) {
+    return _vqr_receiver_filename_len(
+      receiver,
+    );
+  }
+
+  late final _vqr_receiver_filename_lenPtr =
+      _lookup<ffi.NativeFunction<ffi.Int64 Function(ffi.Pointer<VqrReceiver>)>>(
+          'vqr_receiver_filename_len');
+  late final _vqr_receiver_filename_len = _vqr_receiver_filename_lenPtr
+      .asFunction<int Function(ffi.Pointer<VqrReceiver>)>();
+
+  ffi.Pointer<ffi.Uint8> vqr_receiver_filename_bytes(
+    ffi.Pointer<VqrReceiver> receiver,
+  ) {
+    return _vqr_receiver_filename_bytes(
+      receiver,
+    );
+  }
+
+  late final _vqr_receiver_filename_bytesPtr = _lookup<
+      ffi.NativeFunction<
+          ffi.Pointer<ffi.Uint8> Function(ffi.Pointer<VqrReceiver>)>>(
+      'vqr_receiver_filename_bytes');
+  late final _vqr_receiver_filename_bytes =
+      _vqr_receiver_filename_bytesPtr
+          .asFunction<ffi.Pointer<ffi.Uint8> Function(
+              ffi.Pointer<VqrReceiver>)>();
+
   ffi.Pointer<ffi.Uint8> vqr_encode_gif(
     ffi.Pointer<ffi.Uint8> data,
     int len,
@@ -731,6 +762,14 @@ final class VqrEncodeConfig extends ffi.Struct {
 
   @ffi.Int32()
   external int compressed;
+
+  @ffi.Int32()
+  external int brotli;
+
+  external ffi.Pointer<ffi.Uint8> filename;
+
+  @ffi.Size()
+  external int filename_len;
 
   @ffi.Int32()
   external int ec_level;

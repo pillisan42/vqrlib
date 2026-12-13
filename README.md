@@ -102,6 +102,16 @@ cd apps/flutter_linux_desktop_demo
 ./run-linux.sh    # builds the bundle if needed, then launches it
 ```
 
+**Web receiver (single HTML file, no server)**
+```powershell
+./scripts/build-web-receiver.ps1   # builds core/vqrlib-wasm + bakes it into web/receiver.html
+```
+Then just open `web/receiver.html` in a browser (file:// works — the camera
+only needs a secure context, which file:// is). Receive-only: it scans the
+animated QR codes with the webcam and lets you copy/download the payload.
+Regenerate after Rust changes; `web/test-receiver.js` / `web/test-e2e.js`
+(Node) smoke-test the embedded module.
+
 **Flutter Android**
 ```powershell
 cd apps/flutter_android_demo
@@ -245,6 +255,31 @@ not the capture layer).
 
 Both ends must agree on the scheme. See [`docs/PROTOCOL.md`](docs/PROTOCOL.md) for
 the wire format and how to tune `chunkLen`, `redundancy`, EC level, and fps.
+
+---
+
+## Compression & filenames (the vqrlib envelope)
+
+Senders can opt into two payload-level extras that travel **inside** the
+transfer, in a tiny `VQRE` envelope the receiver auto-detects — so receivers
+need no matching configuration, and transfers without the envelope (including
+Go-txqr `Compat` traffic) are untouched:
+
+* **Brotli compression** — set `brotli: true` (Dart/Rust), `.brotli(true)`
+  (Java), or tick the **Compress (brotli)** button in the demo apps. Skipped
+  automatically when brotli cannot shrink the data; the receiver decompresses
+  before handing you `data`/`takeData()`.
+* **Suggested filename** — set `filename: 'report.pdf'` / `.filename(...)`.
+  Receivers expose it (`rx.filename` / `rx.filename()` / `vqr_receiver_filename_*`
+  / `vqr_wasm_filename_*`) and every demo pre-fills its save dialog with it.
+  Paths are reduced to a bare, sanitized file name.
+
+```dart
+final sender = VqrSender(bytes,
+    config: const EncodeConfig(brotli: true, filename: 'quarterly report.pdf'));
+// … receiver side:
+// rx.isComplete → rx.filename == 'quarterly report.pdf', rx.takeData() decompressed
+```
 
 ---
 

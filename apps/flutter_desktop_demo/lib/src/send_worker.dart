@@ -110,6 +110,8 @@ class SendWorker {
       'scale': config.scale ?? 0,
       'quietZone': config.quietZone ?? 4,
       'fps': config.fps ?? 12,
+      'brotli': config.brotli ?? false,
+      'filename': config.filename,
       'libPath': libPath,
     });
   }
@@ -133,6 +135,8 @@ class SendWorker {
       'scale': config.scale ?? 0,
       'quietZone': config.quietZone ?? 4,
       'fps': config.fps ?? 12,
+      'brotli': config.brotli ?? false,
+      'filename': config.filename,
       'libPath': libPath,
     });
   }
@@ -174,6 +178,8 @@ EncodeConfig _cfgFrom(Map<String, Object?> m) => EncodeConfig(
   scale: (m['scale'] as int?) ?? 0,
   quietZone: (m['quietZone'] as int?) ?? 4,
   fps: (m['fps'] as int?) ?? 12,
+  brotli: m['brotli'] as bool? ?? false,
+  filename: m['filename'] as String?,
 );
 
 void _sendEntry(_BootArgs args) {

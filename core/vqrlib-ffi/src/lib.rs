@@ -163,6 +163,15 @@ pub struct VqrEncodeConfig {
     pub redundancy: f32,
     /// `-1` = library default, `0` = off, `1` = deflate-compress the payload.
     pub compressed: c_int,
+    /// `-1` = library default (off), `0` = off, `1` = brotli-compress the payload
+    /// (vqrlib envelope; the receiver auto-detects and decompresses).
+    pub brotli: c_int,
+    /// Suggested filename (UTF-8 bytes, no NUL required) the receiver should
+    /// propose when saving. `NULL` / `filename_len == 0` = none. Travels in the
+    /// vqrlib envelope.
+    pub filename: *const u8,
+    /// Length of `filename` in bytes.
+    pub filename_len: usize,
     /// QR error correction: 0=L, 1=M, 2=Q, 3=H. Negative selects M.
     pub ec_level: c_int,
     /// Pixels per QR module. `<= 0` selects the default (6).
@@ -181,6 +190,9 @@ impl Default for VqrEncodeConfig {
             chunk_len: d.chunk_len as c_int,
             redundancy: d.redundancy,
             compressed: if d.compressed { 1 } else { 0 },
+            brotli: 0,
+            filename: std::ptr::null(),
+            filename_len: 0,
             ec_level: d.error_correction.to_code(),
             scale: d.scale as c_int,
             quiet_zone: d.quiet_zone as c_int,
@@ -192,6 +204,12 @@ impl Default for VqrEncodeConfig {
 impl VqrEncodeConfig {
     fn to_core(self) -> EncodeConfig {
         let d = EncodeConfig::default();
+        let filename = if self.filename.is_null() || self.filename_len == 0 {
+            None
+        } else {
+            let bytes = unsafe { std::slice::from_raw_parts(self.filename, self.filename_len) };
+            std::str::from_utf8(bytes).ok().map(|s| s.to_string())
+        };
         EncodeConfig {
             chunk_len: if self.chunk_len > 0 { self.chunk_len as usize } else { d.chunk_len },
             scheme: Scheme::from_code(self.scheme),
@@ -201,6 +219,8 @@ impl VqrEncodeConfig {
             } else {
                 self.compressed != 0
             },
+            brotli: self.brotli != 0,
+            filename,
             error_correction: if self.ec_level < 0 {
                 d.error_correction
             } else {
@@ -594,6 +614,37 @@ pub unsafe extern "C" fn vqr_receiver_reset(r: *mut c_void) {
         let rx = unsafe { &mut *(r as *mut Receiver) };
         rx.reset();
     })
+}
+
+/// Length in bytes of the sender-suggested filename, or `-1` on error.
+/// `0` when the transfer carried no filename (the ordinary case for senders
+/// that did not opt in). Valid once the transfer is complete; read it with
+/// [`vqr_receiver_filename_bytes`] before resetting or freeing the receiver.
+#[no_mangle]
+pub unsafe extern "C" fn vqr_receiver_filename_len(r: *const c_void) -> i64 {
+    guard!(-1, {
+        let rx = unsafe { &*(r as *const Receiver) };
+        match rx.filename() {
+            Some(name) => name.len() as i64,
+            None => 0,
+        }
+    })
+}
+
+/// Pointer to the sender-suggested filename bytes (UTF-8, not NUL-terminated),
+/// or `NULL` when there is none. The pointer stays valid until the receiver is
+/// reset, completes another transfer, or is freed. Pair with
+/// [`vqr_receiver_filename_len`].
+#[no_mangle]
+pub unsafe extern "C" fn vqr_receiver_filename_bytes(r: *const c_void) -> *const u8 {
+    if r.is_null() {
+        return std::ptr::null();
+    }
+    let rx = unsafe { &*(r as *const Receiver) };
+    match rx.filename() {
+        Some(name) => name.as_ptr(),
+        None => std::ptr::null(),
+    }
 }
 
 // ===========================================================================

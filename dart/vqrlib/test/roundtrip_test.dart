@@ -299,4 +299,85 @@ void main() {
       rx.dispose();
     });
   });
+
+  group('vqrlib envelope (brotli + filename)', () {
+    VqrReceiver pushAll(VqrSender sender) {
+      final rx = VqrReceiver(scheme: Scheme.fast);
+      for (final frame in sender.wireFrames) {
+        if (rx.pushWire(frame) == PushResult.complete) break;
+      }
+      return rx;
+    }
+
+    test('brotli compresses and receiver gets payload + filename', () {
+      // Highly compressible payload.
+      final payload = List<int>.filled(4096, 0x41);
+      final sender = VqrSender(payload,
+          config: const EncodeConfig(
+              chunkLen: 48, brotli: true, filename: 'quarterly report.txt'));
+      expect(sender.wirePayloadLen, lessThan(sender.payloadLen),
+          reason: 'brotli should shrink a run of identical bytes');
+
+      final rx = pushAll(sender);
+      expect(rx.isComplete, isTrue);
+      expect(rx.takeData(), payload);
+      expect(rx.filename, 'quarterly report.txt');
+
+      sender.dispose();
+      rx.dispose();
+    });
+
+    test('filename without compression round trips', () {
+      final payload = utf8.encode('plain bytes, named file');
+      final sender = VqrSender(payload,
+          config: const EncodeConfig(chunkLen: 48, filename: 'notes.md'));
+      final rx = pushAll(sender);
+      expect(rx.isComplete, isTrue);
+      expect(rx.takeData(), payload);
+      expect(rx.filename, 'notes.md');
+      sender.dispose();
+      rx.dispose();
+    });
+
+    test('unicode filename survives the wire', () {
+      final sender = VqrSender(utf8.encode('x'),
+          config: const EncodeConfig(chunkLen: 48, filename: '报告_2026.txt'));
+      final rx = pushAll(sender);
+      expect(rx.filename, '报告_2026.txt');
+      sender.dispose();
+      rx.dispose();
+    });
+
+    test('legacy sender reports no filename', () {
+      final sender =
+          VqrSender(utf8.encode('legacy'), config: const EncodeConfig(chunkLen: 48));
+      final rx = pushAll(sender);
+      expect(rx.isComplete, isTrue);
+      expect(rx.filename, isNull);
+      sender.dispose();
+      rx.dispose();
+    });
+
+    test('reset clears the filename', () {
+      final sender = VqrSender(utf8.encode('x'),
+          config: const EncodeConfig(chunkLen: 48, filename: 'a.txt'));
+      final rx = pushAll(sender);
+      expect(rx.filename, 'a.txt');
+      rx.reset();
+      expect(rx.filename, isNull);
+      sender.dispose();
+      rx.dispose();
+    });
+
+    test('incompressible payload still round trips with brotli on', () {
+      final payload = pseudoPayload(1024);
+      final sender = VqrSender(payload,
+          config: const EncodeConfig(chunkLen: 48, brotli: true));
+      final rx = pushAll(sender);
+      expect(rx.isComplete, isTrue);
+      expect(rx.takeData(), payload);
+      sender.dispose();
+      rx.dispose();
+    });
+  });
 }

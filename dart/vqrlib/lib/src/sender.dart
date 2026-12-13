@@ -47,8 +47,7 @@ class VqrSender {
           operation: 'VqrSender.new');
     }
     clearNativeError(_ffi);
-    final handle = withEncodeConfigStruct((cfg) {
-      config.applyTo(cfg);
+    final handle = withEncodeConfig(config, (cfg) {
       return withNativeBytes(
           bytes, (ptr) => _ffi.vqr_sender_new(ptr, bytes.length, cfg));
     });

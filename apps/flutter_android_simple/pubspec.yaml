@@ -39,6 +39,9 @@ dependencies:
   camera: ^0.12.0+7
   permission_handler: ^12.0.0+1
 
+  # Keep the screen on while sending/receiving (long QR transfers).
+  wakelock_plus: ^1.2.8
+
   # "What to load": pick a file to send; "where to save": system save dialog
   # (SAF on Android 10+, no storage permission needed).
   file_picker: ^10.3.0

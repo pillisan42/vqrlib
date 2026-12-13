@@ -49,6 +49,33 @@ public final class VqrRoundTripTest {
                     && rx.receivedChunks() == 0);
         }
 
+        // 7b. vqrlib envelope: brotli compression + suggested filename
+        try (VqrSender tx = new VqrSender(new byte[8192], new EncodeConfig()
+                .chunkLen(48).brotli(true).filename("quarterly report.txt"))) {
+            check("envelope: brotli shrinks wire payload (" + tx.wirePayloadLen()
+                    + " < " + tx.payloadLen() + ")", tx.wirePayloadLen() < tx.payloadLen());
+            try (VqrReceiver rx = new VqrReceiver(Scheme.FAST)) {
+                boolean complete = false;
+                for (int i = 0; i < tx.frameCount(); i++)
+                    if (rx.pushWire(tx.wireFrame(i)) == PushResult.COMPLETE) { complete = true; break; }
+                byte[] out = rx.takeData();
+                check("envelope: payload matches", complete && out != null && out.length == 8192);
+                check("envelope: filename == 'quarterly report.txt' (got " + rx.filename() + ")",
+                        "quarterly report.txt".equals(rx.filename()));
+                rx.reset();
+                check("envelope: reset clears filename", rx.filename() == null);
+            }
+        }
+
+        // 7c. legacy sender carries no filename
+        try (VqrSender tx = new VqrSender(payload, EncodeConfig.defaults().chunkLen(48))) {
+            try (VqrReceiver rx = new VqrReceiver(Scheme.FAST)) {
+                for (int i = 0; i < tx.frameCount(); i++)
+                    if (rx.pushWire(tx.wireFrame(i)) == PushResult.COMPLETE) break;
+                check("legacy: no filename (got " + rx.filename() + ")", rx.filename() == null);
+            }
+        }
+
         // 8. capture API present (opening a real device is not required headless)
         try {
             java.lang.reflect.Method m = VqrCapture.class.getMethod("listCameras");

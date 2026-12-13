@@ -1,6 +1,7 @@
 /// High-level receiver: QR frames / images → reassembled payload.
 library;
 
+import 'dart:convert';
 import 'dart:ffi';
 import 'dart:typed_data';
 
@@ -129,6 +130,27 @@ class VqrReceiver {
   /// QR frames that belonged to something other than a vqrlib transfer.
   int get foreignFrames =>
       _ffi.vqr_receiver_foreign_frames(_ref('foreignFrames'));
+
+  /// The filename the sender suggested, once complete — or `null` when the
+  /// transfer carried none. Use it to pre-fill save dialogs with the original
+  /// name. Only meaningful after [isComplete]; stays valid until [reset] or the
+  /// next completed transfer.
+  ///
+  /// Degrades to `null` when the loaded native library predates the
+  /// filename exports (an app built against a stale `.so` must not crash at
+  /// the end of an otherwise successful transfer).
+  String? get filename {
+    try {
+      final len = _ffi.vqr_receiver_filename_len(_ref('filename'));
+      if (len <= 0) return null;
+      final ptr = _ffi.vqr_receiver_filename_bytes(_ref('filename'));
+      if (ptr == nullptr) return null;
+      return utf8.decode(ptr.asTypedList(len), allowMalformed: true);
+    } on Object {
+      // Missing symbol (old native lib) or handle issue: no usable name.
+      return null;
+    }
+  }
 
   /// The last error message reported by the native library on this thread, or
   /// `null` when there is none.

@@ -38,13 +38,29 @@ pub struct Sender {
 
 impl Sender {
     /// Encodes `data` into a looping sequence of QR frames.
+    ///
+    /// When [`EncodeConfig::brotli`] or [`EncodeConfig::filename`] is set the
+    /// payload is wrapped in a vqrlib envelope first (see [`crate::envelope`]);
+    /// matching receivers unwrap it automatically and expose the filename via
+    /// [`crate::Receiver::filename`].
     pub fn new(data: Vec<u8>, config: EncodeConfig) -> Result<Self> {
         config.validate()?;
+
+        // Original payload size, before any envelope or compression — this is
+        // what callers think of as "the file size".
+        let payload_len = data.len();
+
+        // Opt-in envelope: brotli compression and/or a suggested filename.
+        let framed = if crate::envelope::needs_envelope(config.brotli, config.filename.as_deref()) {
+            crate::envelope::wrap(&data, config.brotli, config.filename.as_deref())
+        } else {
+            data
+        };
 
         let encoder = txqr::Encoder::new(config.chunk_len, config.scheme.to_txqr(), f64::from(config.redundancy))
             .compressed(config.compressed);
 
-        let (wire, wire_payload_len) = encoder.encode_with_len(&data)?;
+        let (wire, wire_payload_len) = encoder.encode_with_len(&framed)?;
         if wire.is_empty() {
             return Err(Error::Config("payload produced no frames".into()));
         }
@@ -59,7 +75,7 @@ impl Sender {
             config,
             wire,
             matrices,
-            payload_len: data.len(),
+            payload_len,
             wire_payload_len,
         })
     }

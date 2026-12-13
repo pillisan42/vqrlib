@@ -41,12 +41,14 @@
 mod capture_api;
 mod config;
 mod error;
+pub mod envelope;
 mod receiver;
 mod render;
 mod sender;
 
 pub use capture_api::{CapturedFrame, FrameSource, FrameSourceKind};
 pub use config::{DecodeConfig, EncodeConfig, ErrorCorrectionLevel, Scheme};
+pub use envelope::{unwrap as unwrap_envelope, wrap as wrap_envelope, Unwrapped};
 pub use error::{Error, Result};
 pub use receiver::{PushOutcome, Receiver};
 pub use render::{

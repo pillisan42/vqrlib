@@ -19,6 +19,7 @@
     <string name="hint_scale">Scale (-1 = default)</string>
     <string name="label_ec_level">EC level</string>
     <string name="cb_compressed">Compressed</string>
+    <string name="cb_brotli">Compress (brotli)</string>
     <string name="btn_start">Start</string>
     <string name="btn_stop">Stop</string>
     <string name="btn_save_gif">Save GIF</string>

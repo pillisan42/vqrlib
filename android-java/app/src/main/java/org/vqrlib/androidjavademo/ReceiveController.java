@@ -46,7 +46,8 @@ final class ReceiveController {
     interface Callback {
         void onStatus(String message);
         void onStats(Stats stats);
-        void onCompleted(byte[] data, int rotationDegrees);
+        /** @param suggestedFilename sender-proposed file name, or null */
+        void onCompleted(byte[] data, int rotationDegrees, String suggestedFilename);
         void onReceiveError(String message);
     }
 
@@ -315,6 +316,8 @@ final class ReceiveController {
             switch (result) {
                 case COMPLETE: {
                     completed = true;
+                    // Sender-suggested filename, read before the payload is taken.
+                    final String suggested = receiver.filename();
                     byte[] data = receiver.takeData();
                     stats.progress = 1f;
                     stats.receivedChunks = receiver.receivedChunks();
@@ -323,7 +326,7 @@ final class ReceiveController {
                     main.post(new Runnable() {
                         @Override
                         public void run() {
-                            callback.onCompleted(data, rotation);
+                            callback.onCompleted(data, rotation, suggested);
                         }
                     });
                     Log.i(TAG, "transfer complete: " + (data == null ? 0 : data.length) + " bytes");

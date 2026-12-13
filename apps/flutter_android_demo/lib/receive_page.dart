@@ -86,6 +86,18 @@ class _ReceivePageState extends State<ReceivePage> with WidgetsBindingObserver {
   Uint8List? _resultBytes;
   String? _resultText;
 
+  /// Sender-suggested file name for the received payload (null = none).
+  String? _receivedName;
+
+  /// Reduce a sender-proposed path to a safe bare file name, or null.
+  static String? _sanitizeFileName(String? name) {
+    if (name == null || name.isEmpty) return null;
+    var bare = name.split(RegExp(r'[\\/]')).last.trim();
+    bare = bare.replaceAll(RegExp(r'[\u0000-\u001f<>:"|?*]'), '');
+    if (bare.isEmpty || bare == '.' || bare == '..') return null;
+    return bare.length > 120 ? bare.substring(bare.length - 120) : bare;
+  }
+
   bool get _cameraActive => _camera?.value.isInitialized ?? false;
 
   @override
@@ -172,7 +184,10 @@ class _ReceivePageState extends State<ReceivePage> with WidgetsBindingObserver {
           _foreignFrames = (e['foreign'] as int?) ?? _foreignFrames;
           _resultBytes = payload;
           _resultText = _decodeAsText(payload);
-          _status = 'Transfer complete.';
+          _receivedName = _sanitizeFileName(e['filename'] as String?);
+          _status = _receivedName != null
+              ? 'Transfer complete ("$_receivedName").'
+              : 'Transfer complete.';
         });
         break;
 
@@ -429,6 +444,7 @@ class _ReceivePageState extends State<ReceivePage> with WidgetsBindingObserver {
       _lastPushAt = null;
       _resultBytes = null;
       _resultText = null;
+      _receivedName = null;
       _status = 'Scanning… point the camera at the animated QR.';
     });
   }
@@ -687,6 +703,27 @@ class _ReceivePageState extends State<ReceivePage> with WidgetsBindingObserver {
                               fontWeight: FontWeight.bold)),
                     ],
                   ),
+                  // Propose the original file name the sender encoded.
+                  if (_receivedName != null) ...[
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Icon(Icons.description_outlined,
+                            size: 16,
+                            color: Theme.of(context).colorScheme.onPrimaryContainer),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(_receivedName!,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onPrimaryContainer)),
+                        ),
+                      ],
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   SelectableText(
                     _resultText ?? '',

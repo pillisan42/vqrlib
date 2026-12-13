@@ -23,6 +23,8 @@ public final class EncodeConfig {
     private Scheme scheme = Scheme.FAST;
     private float redundancy = UNSPECIFIED;   // -1f means "default"
     private boolean compressed = true;
+    private boolean brotli = false;           // brotli envelope compression
+    private String filename = null;           // suggested filename for the receiver
     private EcLevel ecLevel = null;           // null means "default"
     private int scale = UNSPECIFIED;
     private int quietZone = UNSPECIFIED;
@@ -51,6 +53,10 @@ public final class EncodeConfig {
     /** @param v fraction in [0, ~5); negative = library default */
     public EncodeConfig redundancy(float v) { this.redundancy = v; return this; }
     public EncodeConfig compressed(boolean v) { this.compressed = v; return this; }
+    /** Brotli-compress the payload (receiver auto-detects; needs no matching setting). */
+    public EncodeConfig brotli(boolean v) { this.brotli = v; return this; }
+    /** Filename the receiver should propose when saving. {@code null} = none. */
+    public EncodeConfig filename(String v) { this.filename = v; return this; }
     /** @param v null = library default */
     public EncodeConfig ecLevel(EcLevel v) { this.ecLevel = v; return this; }
     public EncodeConfig scale(int v) { this.scale = v; return this; }
@@ -61,6 +67,8 @@ public final class EncodeConfig {
     public Scheme scheme() { return scheme; }
     public float redundancy() { return redundancy; }
     public boolean compressed() { return compressed; }
+    public boolean brotli() { return brotli; }
+    public String filename() { return filename; }
     public EcLevel ecLevel() { return ecLevel; }
     public int scale() { return scale; }
     public int quietZone() { return quietZone; }
@@ -70,6 +78,7 @@ public final class EncodeConfig {
     public String toString() {
         return "EncodeConfig{chunkLen=" + chunkLen + ", scheme=" + scheme
                 + ", redundancy=" + redundancy + ", compressed=" + compressed
+                + ", brotli=" + brotli + ", filename=" + filename
                 + ", ecLevel=" + ecLevel + ", scale=" + scale
                 + ", quietZone=" + quietZone + ", fps=" + fps + "}";
     }

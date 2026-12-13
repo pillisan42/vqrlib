@@ -93,6 +93,7 @@ public class MainActivity extends AppCompatActivity
     private TextInputEditText etScale;
     private MaterialButtonToggleGroup tgScheme;
     private MaterialCheckBox cbCompressed;
+    private MaterialCheckBox cbBrotli;
     private Spinner spEc;
     private MaterialButton btnStart;
     private MaterialButton btnStop;
@@ -104,6 +105,8 @@ public class MainActivity extends AppCompatActivity
 
     private SendController sendController;
     private byte[] filePayload;   // null → use the text field
+    /** Name of the picked file, encoded into the transfer for the receiver. */
+    private String filePayloadName;
 
     // --- receive ------------------------------------------------------------
     private PreviewView previewView;
@@ -115,6 +118,8 @@ public class MainActivity extends AppCompatActivity
     private MaterialButton btnSelfTest;
     private ReceiveController receiveController;
     private byte[] lastPayload;
+    /** Sender-suggested filename for the save dialog (null = none). */
+    private String lastPayloadName;
 
     // --- pickers ------------------------------------------------------------
     private ActivityResultLauncher<String[]> pickPayloadLauncher;
@@ -139,6 +144,7 @@ public class MainActivity extends AppCompatActivity
         etScale = findViewById(R.id.etScale);
         tgScheme = findViewById(R.id.tgScheme);
         cbCompressed = findViewById(R.id.cbCompressed);
+        cbBrotli = findViewById(R.id.cbBrotli);
         spEc = findViewById(R.id.spEc);
         btnStart = findViewById(R.id.btnStart);
         btnStop = findViewById(R.id.btnStop);
@@ -215,6 +221,7 @@ public class MainActivity extends AppCompatActivity
         // --- receive controls
         findViewById(R.id.btnReset).setOnClickListener(v -> {
             lastPayload = null;
+            lastPayloadName = null;
             btnSavePayload.setEnabled(false);
             tvRecvResult.setText("");
             receiveController.reset();
@@ -322,6 +329,12 @@ public class MainActivity extends AppCompatActivity
                 .chunkLen(intOr(etChunkLen, EncodeConfig.UNSPECIFIED))
                 .redundancy(floatOr(etRedundancy, -1f))
                 .compressed(compressed)
+                // Brotli works on both schemes: the choice travels inside the
+                // vqrlib envelope and matching receivers auto-detect it.
+                .brotli(cbBrotli.isChecked())
+                // When a file is picked, its name travels in the transfer so the
+                // receiver can propose the original name when saving.
+                .filename(filePayloadName)
                 .ecLevel(ec)
                 .scale(intOr(etScale, EncodeConfig.UNSPECIFIED))
                 .quietZone(EncodeConfig.UNSPECIFIED)
@@ -407,6 +420,7 @@ public class MainActivity extends AppCompatActivity
                 byte[] data = readAll(uri, MAX_PAYLOAD_BYTES);
                 filePayload = data;
                 final String name = FileSaver.displayName(this, uri);
+                filePayloadName = name;
                 main.post(() -> tvFileInfo.setText(name + " · " + data.length + " bytes"));
             } catch (Throwable t) {
                 Log.e(TAG, "payload read failed", t);
@@ -464,7 +478,7 @@ public class MainActivity extends AppCompatActivity
                                 + currentScheme() + "-scheme transfer)");
                     });
                 } else {
-                    main.post(() -> onCompleted(data, 0));
+                    main.post(() -> onCompleted(data, 0, null));
                 }
             } catch (Throwable t) {
                 Log.e(TAG, "gif import failed", t);
@@ -497,11 +511,13 @@ public class MainActivity extends AppCompatActivity
     }
 
     @Override
-    public void onCompleted(byte[] data, int rotationDegrees) {
+    public void onCompleted(byte[] data, int rotationDegrees, String suggestedFilename) {
         lastPayload = data;
+        lastPayloadName = sanitizeFileName(suggestedFilename);
         int n = data == null ? 0 : data.length;
         pbRecv.setProgress(100);
-        tvRecvStatus.setText("COMPLETE — received " + n + " bytes");
+        tvRecvStatus.setText("COMPLETE — received " + n + " bytes"
+                + (lastPayloadName != null ? "  (" + lastPayloadName + ")" : ""));
         String text = utf8OrNull(data);
         if (text == null) {
             tvRecvResult.setText("<binary payload · " + n + " bytes>\n" + hexDump(data, 256));
@@ -555,7 +571,10 @@ public class MainActivity extends AppCompatActivity
             return;
         }
         boolean isText = utf8OrNull(data) != null;
-        String name = "vqrlib-" + stamp() + (isText ? ".txt" : ".bin");
+        // Propose the original file name the sender encoded, when there is one.
+        String name = lastPayloadName != null
+                ? lastPayloadName
+                : "vqrlib-" + stamp() + (isText ? ".txt" : ".bin");
         io.execute(() -> {
             try {
                 final String where = FileSaver.saveToDownloads(this, name,
@@ -571,6 +590,23 @@ public class MainActivity extends AppCompatActivity
     // =========================================================================
     // small helpers
     // =========================================================================
+
+    /** Reduce a sender-proposed path to a safe bare file name, or null. */
+    private static String sanitizeFileName(String name) {
+        if (name == null || name.isEmpty()) {
+            return null;
+        }
+        String bare = name.trim();
+        int slash = Math.max(bare.lastIndexOf('/'), Math.max(bare.lastIndexOf('\\'), bare.lastIndexOf(File.separatorChar)));
+        if (slash >= 0 && slash + 1 < bare.length()) {
+            bare = bare.substring(slash + 1);
+        }
+        bare = bare.replaceAll("[\\u0000-\\u001f<>:\"|?*]", "").trim();
+        if (bare.isEmpty() || ".".equals(bare) || "..".equals(bare)) {
+            return null;
+        }
+        return bare.length() > 120 ? bare.substring(bare.length() - 120) : bare;
+    }
 
     private static int intOr(TextInputEditText field, int fallback) {
         String s = field.getText() == null ? "" : field.getText().toString().trim();

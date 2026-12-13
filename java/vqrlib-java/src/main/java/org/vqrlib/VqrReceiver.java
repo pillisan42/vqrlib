@@ -68,6 +68,13 @@ public final class VqrReceiver implements AutoCloseable {
      */
     public byte[] takeData() { return nativeTakeData(handle); }
 
+    /**
+     * The filename the sender suggested, once complete — or {@code null} when
+     * the transfer carried none. Use it to pre-fill save dialogs with the
+     * original name. Valid until {@link #reset()} or the next completed transfer.
+     */
+    public String filename() { return nativeFilename(handle); }
+
     /** Clears all progress to start a new transfer with this receiver. */
     public void reset() { nativeReset(handle); }
 
@@ -95,4 +102,5 @@ public final class VqrReceiver implements AutoCloseable {
     private native long     nativeForeignFrames(long h);
     private native byte[]   nativeTakeData(long h);
     private native void     nativeReset(long h);
+    private native String   nativeFilename(long h);
 }

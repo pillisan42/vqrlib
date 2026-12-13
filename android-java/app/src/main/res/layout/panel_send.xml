@@ -187,6 +187,13 @@
                     android:checked="true"
                     android:text="@string/cb_compressed" />
 
+                <com.google.android.material.checkbox.MaterialCheckBox
+                    android:id="@+id/cbBrotli"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:text="@string/cb_brotli" />
+
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"

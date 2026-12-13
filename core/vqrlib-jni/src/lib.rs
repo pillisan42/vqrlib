@@ -102,6 +102,8 @@ pub extern "system" fn Java_org_vqrlib_VqrLib_nativeEncodeGif(
     chunk_len: jint,
     redundancy: jfloat,
     compressed: jboolean,
+    brotli: jboolean,
+    filename: JString,
     ec_level: jint,
     scale: jint,
     quiet_zone: jint,
@@ -109,10 +111,13 @@ pub extern "system" fn Java_org_vqrlib_VqrLib_nativeEncodeGif(
 ) -> jbyteArray {
     let payload = jni_guard!(env, std::ptr::null_mut(), || unsafe { to_vec(&env, data) });
     let cfg = build_config(
+        &mut env,
         scheme,
         chunk_len,
         redundancy,
         compressed,
+        brotli,
+        filename,
         ec_level,
         scale,
         quiet_zone,
@@ -187,6 +192,8 @@ pub extern "system" fn Java_org_vqrlib_VqrSender_nativeNew(
     chunk_len: jint,
     redundancy: jfloat,
     compressed: jboolean,
+    brotli: jboolean,
+    filename: JString,
     ec_level: jint,
     scale: jint,
     quiet_zone: jint,
@@ -198,10 +205,13 @@ pub extern "system" fn Java_org_vqrlib_VqrSender_nativeNew(
         return 0;
     }
     let cfg = build_config(
+        &mut env,
         scheme,
         chunk_len,
         redundancy,
         compressed,
+        brotli,
+        filename,
         ec_level,
         scale,
         quiet_zone,
@@ -494,6 +504,23 @@ pub extern "system" fn Java_org_vqrlib_VqrReceiver_nativeReset(
     });
 }
 
+/// The sender-suggested filename, or `null` when the transfer carried none.
+#[no_mangle]
+pub extern "system" fn Java_org_vqrlib_VqrReceiver_nativeFilename(
+    mut env: JNIEnv,
+    _this: JObject,
+    handle: jlong,
+) -> jstring {
+    let name: Option<String> = with_receiver(&mut env, handle, |rx| Ok(rx.filename().map(str::to_string)));
+    match name {
+        Some(s) => env
+            .new_string(s)
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut()),
+        None => std::ptr::null_mut(),
+    }
+}
+
 // ===========================================================================
 // org.vqrlib.VqrCapture
 // ===========================================================================
@@ -632,21 +659,31 @@ pub extern "system" fn Java_org_vqrlib_VqrCapture_nativeClose(
 // ===========================================================================
 
 fn build_config(
+    env: &mut JNIEnv,
     scheme: jint,
     chunk_len: jint,
     redundancy: jfloat,
     compressed: jboolean,
+    brotli: jboolean,
+    filename: JString,
     ec_level: jint,
     scale: jint,
     quiet_zone: jint,
     fps: jint,
 ) -> EncodeConfig {
     let d = EncodeConfig::default();
+    let filename_str: Option<String> = if filename.is_null() {
+        None
+    } else {
+        env.get_string(&filename).ok().map(|s| s.into())
+    };
     EncodeConfig {
         chunk_len: if chunk_len > 0 { chunk_len as usize } else { d.chunk_len },
         scheme: Scheme::from_code(scheme),
         redundancy: if redundancy >= 0.0 { redundancy } else { d.redundancy },
         compressed: compressed != JNI_FALSE,
+        brotli: brotli != JNI_FALSE,
+        filename: filename_str.filter(|s| !s.is_empty()),
         error_correction: if ec_level < 0 {
             d.error_correction
         } else {

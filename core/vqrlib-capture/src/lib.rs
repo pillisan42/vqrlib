@@ -21,7 +21,11 @@
 //! # Ok::<(), vqrlib_core::Error>(())
 //! ```
 
-use vqrlib_core::{CapturedFrame, Error, FrameSource, FrameSourceKind, Result};
+use vqrlib_core::{Error, Result};
+
+// Re-exported so callers (and the crate docs) can name the trait and frame
+// type without depending on vqrlib-core directly.
+pub use vqrlib_core::{CapturedFrame, FrameSource, FrameSourceKind};
 
 #[cfg(feature = "webcam")]
 pub mod webcam;

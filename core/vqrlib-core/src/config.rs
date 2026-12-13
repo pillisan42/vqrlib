@@ -129,6 +129,17 @@ pub struct EncodeConfig {
     /// The marker travels inside the payload, so the receiver needs no matching
     /// setting.
     pub compressed: bool,
+    /// Brotli-compress the payload before framing (needs the `brotli` feature).
+    /// Needs no matching receiver setting: the choice travels in a small
+    /// vqrlib envelope the receiver auto-detects. Skipped automatically when
+    /// brotli cannot shrink the data.
+    pub brotli: bool,
+    /// Suggest a filename to the receiver (e.g. the file being sent). Also travels
+    /// in the envelope; the receiver exposes it via
+    /// [`crate::Receiver::filename`] so save dialogs can propose the original
+    /// name. Ignored when `scheme` is [`Scheme::Compat`] *and* the receiver is a
+    /// legacy Go txqr reader — those see the envelope as opaque payload bytes.
+    pub filename: Option<String>,
     /// QR error correction level.
     pub error_correction: ErrorCorrectionLevel,
     /// Pixels per QR module when rendering.
@@ -146,6 +157,8 @@ impl Default for EncodeConfig {
             scheme: Scheme::Fast,
             redundancy: 0.5,
             compressed: cfg!(feature = "compress"),
+            brotli: false,
+            filename: None,
             error_correction: ErrorCorrectionLevel::M,
             scale: 6,
             quiet_zone: 4,

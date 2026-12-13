@@ -4,6 +4,35 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// ---------------------------------------------------------------------------
+// vqrlib native library (prebuilt with cargo ndk, capture feature OFF).
+// Copies libvqrlib_ffi.so from the Rust workspace into jniLibs/<abi>/ so the
+// APK packages it and dart:ffi's DynamicLibrary.open('libvqrlib_ffi.so')
+// resolves it at runtime. Without this the APK would package whatever stale
+// copy happens to sit in jniLibs/ — e.g. missing newly added exports.
+// ---------------------------------------------------------------------------
+val vqrlibCoreTarget: java.nio.file.Path =
+    rootProject.projectDir.parentFile.toPath()
+    .resolve("..").resolve("..").resolve("core/target")
+
+val copyVqrlibJniLibs by tasks.registering(Copy::class) {
+    from(vqrlibCoreTarget.resolve("aarch64-linux-android/release")) {
+        include("libvqrlib_ffi.so")
+        into("arm64-v8a")
+    }
+    from(vqrlibCoreTarget.resolve("armv7-linux-androideabi/release")) {
+        include("libvqrlib_ffi.so")
+        into("armeabi-v7a")
+    }
+    from(vqrlibCoreTarget.resolve("x86_64-linux-android/release")) {
+        include("libvqrlib_ffi.so")
+        into("x86_64")
+    }
+    into(layout.projectDirectory.dir("src/main/jniLibs"))
+}
+
+tasks.named("preBuild") { dependsOn(copyVqrlibJniLibs) }
+
 android {
     namespace = "com.vqrlib.flutter_android_simple"
     compileSdk = flutter.compileSdkVersion

@@ -1,0 +1,15 @@
+[package]
+name = "vqrlib-wasm"
+description = "WebAssembly bindings for the vqrlib receiver (browser, single-file HTML demos)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "vqrlib_wasm"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+vqrlib-core = { path = "../vqrlib-core" }

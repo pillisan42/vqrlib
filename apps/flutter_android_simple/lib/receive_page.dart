@@ -12,7 +12,9 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:vqrlib/vqrlib.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
+import 'warning_banner.dart';
 import 'yplane.dart';
 
 class ReceivePage extends StatefulWidget {
@@ -26,6 +28,23 @@ class _ReceivePageState extends State<ReceivePage> {
   CameraController? _camera;
   VqrReceiver? _rx;
   bool _scanning = false;
+
+  /// A [ _startScan] is in flight (button disabled; guards double-taps).
+  bool _starting = false;
+
+  /// The in-flight (or last) [ _teardown], awaited by [_startScan] so a new
+  /// camera is never opened while the old one is still being released.
+  Future<void>? _teardownPending;
+
+  /// Non-null while a "this will take a long time" warning should show.
+  String? _warning;
+
+  /// When the current scan started (for the long-transfer estimate).
+  DateTime? _scanStart;
+
+  /// Screen-on tracking for [ _updateWakelock].
+  bool _wakelockOn = false;
+
   bool _saving = false;
   String _status = 'Press START SCAN, then point the camera at the sender.';
   Uint8List? _received;
@@ -42,18 +61,28 @@ class _ReceivePageState extends State<ReceivePage> {
   }
 
   Future<void> _startScan() async {
+    // Guard re-entrancy (double tap) and an already-running scan.
+    if (_starting || _scanning) return;
     setState(() {
+      _starting = true;
       _status = 'Requesting camera permission…';
       _received = null;
     });
 
-    final perm = await Permission.camera.request();
-    if (!perm.isGranted && !perm.isLimited) {
-      _setStatus('Camera permission denied — cannot scan.');
-      return;
-    }
-
+    // The controller is a LOCAL until ownership is handed to [_camera] below.
+    // Every failure path must dispose it, or a half-initialized controller
+    // keeps the camera busy and no later START can ever initialize again.
+    CameraController? controller;
     try {
+      // Wait for any in-flight teardown so the camera is fully released.
+      await _teardownPending;
+
+      final perm = await Permission.camera.request();
+      if (!perm.isGranted && !perm.isLimited) {
+        _setStatus('Camera permission denied — cannot scan.');
+        return;
+      }
+
       final cameras = await availableCameras();
       if (cameras.isEmpty) {
         _setStatus('No camera available on this device.');
@@ -63,7 +92,7 @@ class _ReceivePageState extends State<ReceivePage> {
         (c) => c.lensDirection == CameraLensDirection.back,
         orElse: () => cameras.first,
       );
-      final controller = CameraController(
+      controller = CameraController(
         back,
         ResolutionPreset.medium, // ~720p; plenty for QR decoding
         enableAudio: false,
@@ -71,18 +100,39 @@ class _ReceivePageState extends State<ReceivePage> {
       await controller.initialize();
       if (!mounted) {
         await controller.dispose();
+        controller = null;
         return;
       }
 
+      // Start the stream BEFORE handing ownership to [_camera]/[_scanning]:
+      // [_onFrame] is gated on `_rx != null && _scanning`, so early frames
+      // are ignored, and a failure here still leaves the controller ours to
+      // dispose in the catch below.
+      await controller.startImageStream(_onFrame);
+
       _rx = VqrReceiver(scheme: Scheme.fast);
       _camera = controller;
-      setState(() => _scanning = true);
+      controller = null; // ownership transferred to the state
+      setState(() {
+        _scanning = true;
+        _scanStart = DateTime.now();
+        _warning = null;
+      });
+      _updateWakelock();
       _setStatus('Scanning… point the camera at the animated QR codes.');
-
-      await controller.startImageStream(_onFrame);
     } on Object catch (e) {
       _setStatus('Camera failed: $e');
+      // Dispose the half-initialized controller (if any), then full cleanup.
+      final zombie = controller;
+      controller = null;
+      if (zombie != null) {
+        try {
+          await zombie.dispose();
+        } on Object catch (_) {}
+      }
       await _teardown();
+    } finally {
+      if (mounted) setState(() => _starting = false);
     }
   }
 
@@ -115,6 +165,23 @@ class _ReceivePageState extends State<ReceivePage> {
       if (result == PushResult.complete) {
         _onComplete(rx);
       } else if (mounted) {
+        // Long-transfer warning: once a few percent is in, extrapolate the
+        // total time; past ~30 s, tell the user to keep scanning.
+        final start = _scanStart;
+        final p = rx.progress;
+        if (start != null && p > 0.02 && _warning == null) {
+          final elapsedSec =
+              DateTime.now().difference(start).inMilliseconds / 1000;
+          final totalSec = elapsedSec / p;
+          if (totalSec > 30) {
+            final est = totalSec >= 90
+                ? '${(totalSec / 60).toStringAsFixed(1)} min'
+                : '${totalSec.round()} s';
+            setState(() => _warning =
+                'Large transfer — roughly $est total. '
+                'Keep the camera steady and the phone awake.');
+          }
+        }
         setState(() {
           _status =
               'Scanning… ${(rx.progress * 100).toStringAsFixed(0)}% '
@@ -127,6 +194,9 @@ class _ReceivePageState extends State<ReceivePage> {
   }
 
   void _onComplete(VqrReceiver rx) {
+    // The sender may have encoded its file name into the transfer; propose it
+    // in the save dialog (fall back to a guessed name when it did not).
+    final suggested = _sanitizeFileName(rx.filename);
     final data = rx.takeData();
     if (data == null) {
       _setStatus('Transfer completed but no data was returned.');
@@ -135,18 +205,60 @@ class _ReceivePageState extends State<ReceivePage> {
     _teardown();
     setState(() {
       _received = data;
-      // Guess a friendly name: text payloads get .txt, everything else .bin.
-      final asText = String.fromCharCodes(data.take(64).toList());
-      final looksText = data.length < 4096 &&
-          data.every((b) => b == 9 || b == 10 || b == 13 || b >= 32);
-      _receivedName = looksText && asText.isNotEmpty
-          ? 'received.txt'
-          : 'received.bin';
-      _status =
-          'Received ${data.length} bytes. Choose where to save it.';
+      if (suggested != null) {
+        _receivedName = suggested;
+      } else {
+        // Guess a friendly name: text payloads get .txt, everything else .bin.
+        final asText = String.fromCharCodes(data.take(64).toList());
+        final looksText = data.length < 4096 &&
+            data.every((b) => b == 9 || b == 10 || b == 13 || b >= 32);
+        _receivedName = looksText && asText.isNotEmpty
+            ? 'received.txt'
+            : 'received.bin';
+      }
+      _status = suggested != null
+          ? 'Received ${data.length} bytes ("$suggested"). Choose where to save it.'
+          : 'Received ${data.length} bytes. Choose where to save it.';
     });
     // Offer the save dialog straight away; the user picks the location.
     unawaited(_saveDialog());
+  }
+
+  /// Turn file_picker's Android return value into something meaningful.
+  ///
+  /// The plugin returns `Uri.path` of the SAF content URI (see
+  /// FilePickerDelegate.saveFile → `finishWithSuccess(newUri.path)`), e.g.
+  /// `/document/primary:Download/x.png` or the opaque `/document/58`. Only
+  /// the `primary:` (external storage) form can be mapped back to a real
+  /// filesystem path; opaque provider ids (Downloads `msf:…`, numeric ids,
+  /// cloud providers) have no path representation at all.
+  /// Full status line for a successful save. file_picker returns the SAF
+  /// content URI's `Uri.path` (e.g. `/document/primary:Download/x.png` or
+  /// the opaque `/document/58`); only the `primary:` (external storage)
+  /// form maps back to a real filesystem path.
+  static String _saveStatus(String returned) {
+    final m = RegExp(r'^/document/(.+)$').firstMatch(returned);
+    if (m != null) {
+      final id = Uri.decodeComponent(m.group(1)!);
+      if (id.startsWith('primary:')) {
+        final rel = id.substring('primary:'.length);
+        return 'Saved to: ${rel.isEmpty ? '/storage/emulated/0' : '/storage/emulated/0/$rel'}';
+      }
+      // Opaque provider id (Downloads `msf:…`, numeric ids, cloud
+      // providers): SAF gives no path representation, and Flutter has no
+      // content-resolver API to look the document up, so be honest about it.
+      return 'Saved via the system picker — SAF does not expose the full path.';
+    }
+    return 'Saved to: $returned';
+  }
+
+  /// Reduce a sender-proposed path to a safe bare file name, or null.
+  static String? _sanitizeFileName(String? name) {
+    if (name == null || name.isEmpty) return null;
+    var bare = name.split(RegExp(r'[\\/]')).last.trim();
+    bare = bare.replaceAll(RegExp(r'[\u0000-\u001f<>:"|?*]'), '');
+    if (bare.isEmpty || bare == '.' || bare == '..') return null;
+    return bare.length > 120 ? bare.substring(bare.length - 120) : bare;
   }
 
   Future<void> _saveDialog() async {
@@ -162,9 +274,11 @@ class _ReceivePageState extends State<ReceivePage> {
         fileName: _receivedName,
         bytes: data,
       );
-      _setStatus(path == null
-          ? 'Save cancelled. Press SAVE FILE to try again.'
-          : 'Saved to: $path');
+      if (path == null) {
+        _setStatus('Save cancelled. Press SAVE FILE to try again.');
+      } else {
+        _setStatus(_saveStatus(path));
+      }
     } on Object catch (e) {
       _setStatus('Save failed: $e');
     } finally {
@@ -172,18 +286,57 @@ class _ReceivePageState extends State<ReceivePage> {
     }
   }
 
-  Future<void> _teardown() async {
+  /// Stops the camera and frees the receiver. Every step is independently
+  /// guarded: one failing dispose must not skip the others (a skipped
+  /// [VqrReceiver.dispose] or camera release is exactly how "STOP works but
+  /// START never works again" bugs are born). The future is tracked so
+  /// [_startScan] can wait for the camera to be fully released.
+  Future<void> _teardown() {
+    final pending = _teardownInner();
+    _teardownPending = pending;
+    return pending;
+  }
+
+  Future<void> _teardownInner() async {
     _scanning = false;
+    _scanStart = null;
+    _warning = null;
+    _updateWakelock();
     final camera = _camera;
     _camera = null;
     if (camera != null) {
       try {
         await camera.stopImageStream();
       } on Object catch (_) {}
-      await camera.dispose();
+      try {
+        await camera.dispose();
+      } on Object catch (_) {}
     }
-    _rx?.dispose();
+    final rx = _rx;
     _rx = null;
+    if (rx != null) {
+      try {
+        rx.dispose();
+      } on Object catch (_) {}
+    }
+    // Refresh the button/preview immediately — without this the UI keeps
+    // showing STOP SCAN and a preview of a disposed controller.
+    if (mounted) {
+      setState(() {
+        _status = _received != null
+            ? _status
+            : 'Scan stopped — press START SCAN to resume.';
+      });
+    }
+  }
+
+  /// Keep the screen awake while scanning — long transfers must not be
+  /// interrupted by the display sleeping mid-scan.
+  void _updateWakelock() {
+    final want = _scanning;
+    if (want == _wakelockOn) return;
+    _wakelockOn = want;
+    unawaited(want ? WakelockPlus.enable() : WakelockPlus.disable());
   }
 
   void _setStatus(String s) {
@@ -201,9 +354,17 @@ class _ReceivePageState extends State<ReceivePage> {
             children: [
               Expanded(
                 child: FilledButton.icon(
-                  onPressed: _scanning ? _teardown : _startScan,
-                  icon: Icon(_scanning ? Icons.stop : Icons.play_arrow),
-                  label: Text(_scanning ? 'STOP SCAN' : 'START SCAN'),
+                  // Disabled while a start is in flight (camera opening);
+                  // STOP remains available at all times.
+                  onPressed: _scanning
+                      ? _teardown
+                      : (_starting ? null : _startScan),
+                  icon: Icon(_scanning
+                      ? Icons.stop
+                      : (_starting ? Icons.hourglass_top : Icons.play_arrow)),
+                  label: Text(_scanning
+                      ? 'STOP SCAN'
+                      : (_starting ? 'STARTING…' : 'START SCAN')),
                 ),
               ),
               const SizedBox(width: 8),
@@ -216,6 +377,10 @@ class _ReceivePageState extends State<ReceivePage> {
               ),
             ],
           ),
+          if (_warning != null) ...[
+            const SizedBox(height: 8),
+            WarningBanner(text: _warning!),
+          ],
           const SizedBox(height: 12),
           Expanded(
             child: Center(

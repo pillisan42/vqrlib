@@ -5,6 +5,7 @@ members = [
     "vqrlib-capture",
     "vqrlib-ffi",
     "vqrlib-jni",
+    "vqrlib-wasm",
 ]
 
 [workspace.package]
@@ -22,6 +23,8 @@ categories = ["network-programming", "encoding"]
 #   Compat = byte-for-byte the original Go txqr reader
 txqr = { version = "0.2", default-features = false, features = ["qr", "compress"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
+# Brotli payload compression (vqrlib envelope layer). Pure Rust, wasm-safe.
+brotli = "3"
 
 # JNI glue
 jni = "0.22"

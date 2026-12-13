@@ -123,8 +123,7 @@ class VqrLib {
       throw const VqrException('Cannot encode an empty payload.',
           operation: 'VqrLib.encodeGif');
     }
-    final gif = withEncodeConfigStruct((cfg) {
-      config.applyTo(cfg);
+    final gif = withEncodeConfig(config, (cfg) {
       return withNativeBytes(bytes, (ptr) => callOutLen(
             native,
             (outLen) => native.vqr_encode_gif(ptr, bytes.length, cfg, outLen),

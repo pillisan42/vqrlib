@@ -30,6 +30,12 @@ class _SendPageState extends State<SendPage> {
   double _redundancy = 0.5;
   int _fps = 12;
 
+  /// Brotli envelope compression toggle (the "Compress" button below).
+  bool _brotli = false;
+  /// Name of the attached file, encoded into the transfer so the receiver can
+  /// propose the original name when saving. Null for plain-text payloads.
+  String? _fileName;
+
   /// Encoding + PNG pre-rendering happen on this worker isolate; the
   /// `VqrSender` handle lives there and never in the widget.
   final SendWorker _worker = SendWorker();
@@ -88,6 +94,7 @@ class _SendPageState extends State<SendPage> {
     setState(() {
       _fileLabel = '${f.name} (${bytes.length} bytes)';
       _fileBytes = bytes;
+      _fileName = f.name;
       _error = null;
     });
   }
@@ -193,6 +200,8 @@ class _SendPageState extends State<SendPage> {
           chunkLen: _chunkLen,
           redundancy: _redundancy,
           fps: _fps,
+          brotli: _brotli,
+          filename: _fileName,
         ),
       );
     } on Object catch (e) {
@@ -258,6 +267,7 @@ class _SendPageState extends State<SendPage> {
                     : () => setState(() {
                           _fileLabel = null;
                           _fileBytes = null;
+                          _fileName = null;
                         }),
                 icon: const Icon(Icons.close),
                 tooltip: 'Clear file',
@@ -265,7 +275,19 @@ class _SendPageState extends State<SendPage> {
             ],
           ],
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 8),
+        FilterChip(
+          label: Text(_brotli ? 'Compress (brotli): on' : 'Compress (brotli)'),
+          selected: _brotli,
+          onSelected: _running || _preRendering
+              ? null
+              : (v) => setState(() => _brotli = v),
+          avatar: Icon(
+            _brotli ? Icons.compress : Icons.compress_outlined,
+            size: 18,
+          ),
+        ),
+        const SizedBox(height: 8),
         Wrap(
           spacing: 12,
           runSpacing: 8,

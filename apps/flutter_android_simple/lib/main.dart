@@ -1,10 +1,12 @@
-/// vqrlib — simple Android sender / receiver.
+/// vqrlib — simple Android receiver / sender.
 ///
-/// Two modes:
-///  * **Send** — load text or a file ("what to load"), then flash it as a loop
-///    of animated QR codes.
+/// Two modes, **Receive first** (the app opens on it — pointing the camera at
+/// a sender is the common case):
 ///  * **Receive** — scan the codes with the camera, then choose **where to
 ///    save** the received file with the system save dialog (SAF, Android 10+).
+///    The original file name proposed by the sender pre-fills the dialog.
+///  * **Send** — load a file ("what to load"), optionally brotli-compressed,
+///    then flash it as a loop of animated QR codes.
 ///
 /// Works on Android 10 (API 29) up to the latest release.
 library;
@@ -42,6 +44,7 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
+  /// Receive is the default (first) tab.
   int _tab = 0;
 
   @override
@@ -50,21 +53,21 @@ class _HomePageState extends State<HomePage> {
       appBar: AppBar(title: const Text('vqrlib — simple transfer')),
       body: IndexedStack(
         index: _tab,
-        children: const [SendPage(), ReceivePage()],
+        children: const [ReceivePage(), SendPage()],
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _tab,
         onDestinationSelected: (i) => setState(() => _tab = i),
         destinations: const [
           NavigationDestination(
-            icon: Icon(Icons.qr_code_2),
-            label: 'Send',
-            tooltip: 'Flash data as animated QR codes',
-          ),
-          NavigationDestination(
             icon: Icon(Icons.camera_alt),
             label: 'Receive',
             tooltip: 'Scan and save received data',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.qr_code_2),
+            label: 'Send',
+            tooltip: 'Flash data as animated QR codes',
           ),
         ],
       ),

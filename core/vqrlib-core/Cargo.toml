@@ -8,15 +8,18 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-default = ["compress"]
+default = ["compress", "brotli"]
 # Deflate-compress the payload before framing (Scheme::Fast only).
 compress = ["txqr/compress"]
+# Brotli payload compression + filename envelope (vqrlib-level).
+brotli = ["dep:brotli"]
 
 [dependencies]
 # QR rendering + recognition + GIF assembly are always on: the library is
 # useless without them. Only compression is optional.
 txqr = { workspace = true, default-features = false, features = ["qr"] }
 image = { workspace = true }
+brotli = { workspace = true, optional = true }
 
 [lib]
 name = "vqrlib_core"

@@ -208,6 +208,7 @@ public final class VqrDemoApp extends Application {
         private final ComboBox<EcLevel> ecBox = new ComboBox<>();
         private final TextField fpsField = new TextField("24");
         private final TextField scaleField = new TextField("0");      // 0 = default
+        private final CheckBox brotliCheck = new CheckBox("Compress (brotli)");
 
         private final ImageView qrView = new ImageView();
         final Label frameLabel = new Label("frame - / -");
@@ -351,6 +352,8 @@ public final class VqrDemoApp extends Application {
             grid.add(UiKit.field("Chunk len (0 = default)", chunkLenField), 0, 1);
             grid.add(UiKit.field("Redundancy (-1 = default)", redundancyField), 1, 1);
             grid.add(UiKit.field("Scale (0 = default)", scaleField), 2, 1);
+            brotliCheck.getStyleClass().add("hint");
+            grid.add(brotliCheck, 0, 2, 3, 1);
 
             Card optionsCard = UiKit.card("Encoding options",
                     "snapshotted on the FX thread when Start is pressed", grid);
@@ -588,7 +591,11 @@ public final class VqrDemoApp extends Application {
                     .redundancy(parseFloat(redundancyField.getText(), -1f))
                     .ecLevel(ecBox.getEditor().getText().isBlank() ? null : ecBox.getValue())
                     .fps(parseInt(fpsField.getText(), 24))
-                    .scale(parseInt(scaleField.getText(), 0));
+                    .scale(parseInt(scaleField.getText(), 0))
+                    .brotli(brotliCheck.isSelected())
+                    // When a file is loaded, its name travels in the transfer so
+                    // the receiver can propose the original name when saving.
+                    .filename(fileName);
         }
 
         void shutdown() { stopPlayback(); }
@@ -635,6 +642,8 @@ public final class VqrDemoApp extends Application {
         final Label doneLabel = new Label();
         private final TextArea dataArea = new TextArea();
         private byte[] receivedData;
+        /** Sender-suggested file name for the save dialog (null = none). */
+        private String receivedName;
 
         private ExecutorService worker;   // single background thread for capture+decode
         // C-1: capture + receiver are handed to the worker thread and are owned by
@@ -766,7 +775,8 @@ public final class VqrDemoApp extends Application {
                 if (receivedData == null) return;
                 FileChooser fc = new FileChooser();
                 fc.getExtensionFilters().add(new FileChooser.ExtensionFilter("Any", "*.*"));
-                fc.setInitialFileName("vqrlib-received.bin");
+                // Propose the original file name the sender encoded, when there is one.
+                fc.setInitialFileName(receivedName != null ? receivedName : "vqrlib-received.bin");
                 File out = fc.showSaveDialog(pane.getScene().getWindow());
                 if (out == null) return;
                 try { Files.write(out.toPath(), receivedData); }
@@ -812,6 +822,7 @@ public final class VqrDemoApp extends Application {
                     receiver.reset();
                 }
                 receivedData = null;
+                receivedName = null;
                 dataArea.clear();
                 doneLabel.setText("Reset — waiting for a new transfer.");
                 UiKit.tone(doneLabel, "stat-muted");
@@ -846,6 +857,7 @@ public final class VqrDemoApp extends Application {
         void startReceiving() {
             stopReceiving();
             receivedData = null;
+            receivedName = null;
             dataArea.clear();
             framesCaptured = framesScanned = framesAccepted = framesMissed = framesFailed = 0;
             updateCounters();
@@ -959,9 +971,11 @@ public final class VqrDemoApp extends Application {
                 });
 
                 if (complete) {
+                    // Read the sender-suggested filename BEFORE taking the payload.
+                    final String suggested = rx.filename();
                     final byte[] data = rx.takeData();
                     final float prog = 1f;
-                    Platform.runLater(() -> onComplete(data, prog));
+                    Platform.runLater(() -> onComplete(data, prog, suggested));
                     // L-13: the transfer is done — stop polling instead of
                     // hammering the capture device forever, and release the device
                     // now. Closing here is safe because this thread owns the
@@ -976,19 +990,32 @@ public final class VqrDemoApp extends Application {
             }
         }
 
-        private void onComplete(byte[] data, float prog) {
+        private void onComplete(byte[] data, float prog, String suggestedName) {
             progressBar.setProgress(prog);
             progressLabel.setText(String.format("%.1f%%", prog * 100));
             paintProgress(prog);
             if (data == null) return;
             receivedData = data;
-            doneLabel.setText("COMPLETE — " + data.length + " bytes received");
+            receivedName = sanitizeFileName(suggestedName);
+            doneLabel.setText("COMPLETE — " + data.length + " bytes received"
+                    + (receivedName != null ? "  (" + receivedName + ")" : ""));
             UiKit.tone(doneLabel, "stat-ok");
             String preview = new String(data, StandardCharsets.UTF_8);
             dataArea.setText(preview.length() > 4000
                     ? preview.substring(0, 4000) + "\n… (truncated, full data in Save)"
                     : preview);
             statusLabel.setText("transfer complete — capture stopped, press Reset to start a new one");
+        }
+
+        /** Reduce a sender-proposed path to a safe bare file name, or null. */
+        private static String sanitizeFileName(String name) {
+            if (name == null || name.isEmpty()) return null;
+            String bare = name.trim();
+            int slash = Math.max(bare.lastIndexOf('/'), bare.lastIndexOf('\\'));
+            if (slash >= 0) bare = bare.substring(slash + 1);
+            bare = bare.replaceAll("[\\u0000-\\u001f<>:\"|?*]", "").trim();
+            if (bare.isEmpty() || bare.equals(".") || bare.equals("..")) return null;
+            return bare.length() > 120 ? bare.substring(bare.length() - 120) : bare;
         }
 
         /**

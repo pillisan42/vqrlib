@@ -112,6 +112,8 @@ class SendWorker {
         'compressed': config.compressed == null
             ? -1
             : (config.compressed! ? 1 : 0),
+        'brotli': config.brotli ?? false,
+        'filename': config.filename,
         'ecLevel': config.ecLevel?.code ?? -1,
         'scale': config.scale ?? 0,
         'quietZone': config.quietZone ?? -1,
@@ -154,6 +156,8 @@ EncodeConfig _cfgFrom(Map<String, Object?> m) => EncodeConfig(
         0 => false,
         _ => true,
       },
+      brotli: m['brotli'] as bool? ?? false,
+      filename: m['filename'] as String?,
       ecLevel: EcLevel.fromCode((m['ecLevel'] as int?) ?? -1),
       scale: (m['scale'] as int?) ?? 0,
       quietZone: (m['quietZone'] as int?) ?? -1,

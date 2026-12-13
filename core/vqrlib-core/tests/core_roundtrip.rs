@@ -435,3 +435,83 @@ fn receiver_recovers_after_a_cross_scheme_panic() {
     }
     panic!("receiver did not recover and complete after the contained panic");
 }
+
+// --- vqrlib envelope: brotli compression + sender-suggested filename -------
+
+#[test]
+fn brotli_and_filename_roundtrip_through_qr() {
+    let data: Vec<u8> = (0..8000u32).map(|i| (i % 7) as u8).collect(); // highly compressible
+    let cfg = EncodeConfig {
+        brotli: true,
+        filename: Some("quarterly report.txt".into()),
+        ..Default::default()
+    };
+    let sender = Sender::new(data.clone(), cfg).unwrap();
+    // Compression must actually reduce what crosses the air gap.
+    assert!(sender.wire_payload_len() < sender.payload_len());
+
+    let mut rx = Receiver::with_scheme(Scheme::Fast);
+    let mut done = false;
+    for i in 0..sender.frame_count() {
+        if rx.push_wire_frame(sender.wire_frame(i).unwrap()).unwrap().is_complete() {
+            done = true;
+            break;
+        }
+    }
+    assert!(done);
+    assert_eq!(rx.data().unwrap(), &data[..]);
+    assert_eq!(rx.filename(), Some("quarterly report.txt"));
+}
+
+#[test]
+fn filename_without_compression_roundtrips() {
+    let data = b"plain bytes, named file".to_vec();
+    let cfg = EncodeConfig {
+        filename: Some("notes.md".into()),
+        ..Default::default()
+    };
+    let sender = Sender::new(data.clone(), cfg).unwrap();
+    let mut rx = Receiver::with_scheme(Scheme::Fast);
+    let mut done = false;
+    for i in 0..sender.frame_count() {
+        if rx.push_wire_frame(sender.wire_frame(i).unwrap()).unwrap().is_complete() {
+            done = true;
+            break;
+        }
+    }
+    assert!(done);
+    assert_eq!(rx.data().unwrap(), &data[..]);
+    assert_eq!(rx.filename(), Some("notes.md"));
+}
+
+#[test]
+fn legacy_sender_has_no_filename() {
+    let data = b"legacy transfer".to_vec();
+    let sender = Sender::new(data.clone(), EncodeConfig::default()).unwrap();
+    let mut rx = Receiver::with_scheme(Scheme::Fast);
+    let mut done = false;
+    for i in 0..sender.frame_count() {
+        if rx.push_wire_frame(sender.wire_frame(i).unwrap()).unwrap().is_complete() {
+            done = true;
+            break;
+        }
+    }
+    assert!(done);
+    assert_eq!(rx.data().unwrap(), &data[..]);
+    assert_eq!(rx.filename(), None);
+}
+
+#[test]
+fn reset_clears_filename() {
+    let data = b"named".to_vec();
+    let sender = Sender::new(data, EncodeConfig { filename: Some("a.txt".into()), ..Default::default() }).unwrap();
+    let mut rx = Receiver::with_scheme(Scheme::Fast);
+    for i in 0..sender.frame_count() {
+        if rx.push_wire_frame(sender.wire_frame(i).unwrap()).unwrap().is_complete() {
+            break;
+        }
+    }
+    assert_eq!(rx.filename(), Some("a.txt"));
+    rx.reset();
+    assert_eq!(rx.filename(), None);
+}

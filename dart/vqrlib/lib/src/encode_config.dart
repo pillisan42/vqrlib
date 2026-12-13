@@ -155,6 +155,8 @@ class EncodeConfig {
     this.chunkLen,
     this.redundancy,
     this.compressed,
+    this.brotli,
+    this.filename,
     this.ecLevel,
     this.scale,
     this.quietZone,
@@ -178,6 +180,17 @@ class EncodeConfig {
   /// `null` → library default (on).
   final bool? compressed;
 
+  /// Whether to brotli-compress the payload before chunking. The receiver
+  /// auto-detects this (it travels in a small envelope), so it needs no
+  /// matching setting. Skipped automatically when brotli cannot shrink the
+  /// data. `null` → off.
+  final bool? brotli;
+
+  /// Filename to suggest to the receiver when it saves the payload (e.g. the
+  /// file being sent). The receiver exposes it via [VqrReceiver.filename].
+  /// `null` → none.
+  final String? filename;
+
   /// QR error-correction level. `null` → [EcLevel.medium].
   final EcLevel? ecLevel;
 
@@ -196,6 +209,8 @@ class EncodeConfig {
     int? chunkLen,
     double? redundancy,
     bool? compressed,
+    bool? brotli,
+    String? filename,
     EcLevel? ecLevel,
     int? scale,
     int? quietZone,
@@ -206,6 +221,8 @@ class EncodeConfig {
         chunkLen: chunkLen ?? this.chunkLen,
         redundancy: redundancy ?? this.redundancy,
         compressed: compressed ?? this.compressed,
+        brotli: brotli ?? this.brotli,
+        filename: filename ?? this.filename,
         ecLevel: ecLevel ?? this.ecLevel,
         scale: scale ?? this.scale,
         quietZone: quietZone ?? this.quietZone,
@@ -217,7 +234,15 @@ class EncodeConfig {
   /// `null` fields are translated to the documented sentinels. [cfg] must point
   /// at writable native memory of the right size (see
   /// `withEncodeConfigStruct`).
-  void applyTo(Pointer<VqrEncodeConfig> cfg) {
+  ///
+  /// [filenamePtr]/[filenameLen] describe the suggested filename; the bytes
+  /// must stay alive until the consuming FFI call returns (see
+  /// `withEncodeConfig`, which manages them).
+  void applyTo(
+    Pointer<VqrEncodeConfig> cfg, {
+    Pointer<Uint8>? filenamePtr,
+    int filenameLen = 0,
+  }) {
     cfg.ref.scheme = scheme?.code ?? 0; // 0 == VQR_SCHEME_FAST
     cfg.ref.chunk_len = chunkLen ?? 0; // <= 0 -> library default
     cfg.ref.redundancy = redundancy ?? -1.0; // < 0 -> library default
@@ -226,6 +251,10 @@ class EncodeConfig {
       true => 1,
       false => 0,
     };
+    cfg.ref.brotli = brotli == true ? 1 : 0;
+    cfg.ref.filename =
+        (filenameLen > 0 && filenamePtr != null) ? filenamePtr : nullptr;
+    cfg.ref.filename_len = filenameLen > 0 ? filenameLen : 0;
     cfg.ref.ec_level = ecLevel?.code ?? -1; // < 0 -> library default (M)
     cfg.ref.scale = scale ?? 0; // <= 0 -> library default
     cfg.ref.quiet_zone = quietZone ?? -1; // < 0 -> library default
@@ -250,6 +279,8 @@ class EncodeConfig {
       'chunkLen: ${chunkLen ?? "default"}, '
       'redundancy: ${redundancy ?? "default"}, '
       'compressed: ${compressed ?? "default"}, '
+      'brotli: ${brotli ?? false}, '
+      'filename: ${filename ?? "none"}, '
       'ecLevel: ${ecLevel ?? "default"}, scale: ${scale ?? "default"}, '
       'quietZone: ${quietZone ?? "default"}, fps: ${fps ?? "default"})';
 }

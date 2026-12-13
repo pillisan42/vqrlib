@@ -22,6 +22,8 @@ public final class VqrSender implements AutoCloseable {
                 c.chunkLen(),
                 c.redundancy(),
                 c.compressed(),
+                c.brotli(),
+                c.filename(),
                 c.ecLevel() == null ? -1 : c.ecLevel().code(),
                 c.scale(),
                 c.quietZone(),
@@ -78,7 +80,8 @@ public final class VqrSender implements AutoCloseable {
     // --- natives -----------------------------------------------------------
 
     private native long   nativeNew(byte[] data, int scheme, int chunkLen, float redundancy,
-                                    boolean compressed, int ecLevel, int scale, int quietZone, int fps);
+                                    boolean compressed, boolean brotli, String filename,
+                                    int ecLevel, int scale, int quietZone, int fps);
     private native void   nativeFree(long h);
     private native int    nativeFrameCount(long h);
     private native long   nativePayloadLen(long h);
