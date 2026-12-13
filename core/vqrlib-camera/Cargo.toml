@@ -1,0 +1,17 @@
+[package]
+name = "vqrlib-camera"
+description = "JNI bridge for the vqr_camera Flutter plugin: native QR scanning inside the Android camera pipeline + vqrlib receive sessions."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+vqrlib-core = { path = "../vqrlib-core" }
+jni = "0.21"
+
+[lib]
+name = "vqrlib_camera"
+# rlib so the pure scan/pack/ingest logic is unit-testable without a JVM.
+crate-type = ["cdylib", "rlib"]

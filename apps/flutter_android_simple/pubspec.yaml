@@ -35,6 +35,10 @@ dependencies:
   vqrlib:
     path: ../../dart/vqrlib
 
+  # Native camera pipeline (CameraX + vqrlib Rust decode in-pipeline).
+  vqr_camera:
+    path: ../../plugins/vqr_camera
+
   # Camera frames for Receive mode (Y plane -> VqrReceiver.pushGray).
   camera: ^0.12.0+7
   permission_handler: ^12.0.0+1

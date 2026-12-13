@@ -5,6 +5,7 @@ members = [
     "vqrlib-capture",
     "vqrlib-ffi",
     "vqrlib-jni",
+    "vqrlib-camera",
     "vqrlib-wasm",
 ]
 

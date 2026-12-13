@@ -76,7 +76,7 @@ try {
 
         foreach ($target in @("aarch64-linux-android", "armv7-linux-androideabi", "x86_64-linux-android")) {
             Write-Host "`n==> ANDROID $target" -ForegroundColor Cyan
-            cargo $cmd -p vqrlib-ffi -p vqrlib-jni --no-default-features --release --target $target
+            cargo $cmd -p vqrlib-ffi -p vqrlib-jni -p vqrlib-camera --no-default-features --release --target $target
         }
 
         Write-Host "`n==> Android artifacts" -ForegroundColor Green

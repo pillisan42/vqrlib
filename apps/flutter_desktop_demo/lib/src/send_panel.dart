@@ -51,13 +51,15 @@ class _SendPanelState extends State<SendPanel> {
   bool _fastMode = false;
 
   /// Fast-mode QR density: payload bytes per frame (QR version follows).
-  /// Tiny = small, easy-to-scan codes; High = the biggest QR the spec allows
-  /// (v40/EC-L, ~2.9 KB per frame — the most data in one code).
-  static const List<int> _fastDensityChunks = [150, 400, 800, 2930];
+  /// Tiny = small, easy-to-scan codes; Max = the biggest QR the spec allows
+  /// (v40/EC-L, ~2.9 KB per frame). V.high (v30, ~1.7 KB) is the sweet spot
+  /// for phone cameras: v20 (High) decodes easily, v40 (Max) needs ~5+ px
+  /// per module and usually fails at arm's length — v30 sits between.
+  static const List<int> _fastDensityChunks = [150, 400, 800, 1700, 2930];
   static const List<String> _fastDensityLabels = [
-    'Tiny', 'Medium', 'High', 'Very high',
+    'Tiny', 'Med', 'High', 'V.high', 'Max',
   ];
-  int _fastDensity = 3; // Very high
+  int _fastDensity = 4; // Max
 
   /// Fast-mode animation rate (EncodeConfig.fps and the worker timer).
   int _fastFps = 60;
@@ -420,9 +422,11 @@ class _SendPanelState extends State<SendPanel> {
                       child: Text(
                         [
                           'Tiny: ~150 B/code (v8) — scans from afar',
-                          'Medium: ~400 B/code (v13) — balanced',
+                          'Med: ~400 B/code (v13) — balanced',
                           'High: ~800 B/code (v20) — high capacity',
-                          'Very high: ~2.9 KB/code (v40) — most data per '
+                          'V.high: ~1.7 KB/code (v30) — phone-camera '
+                              'sweet spot',
+                          'Max: ~2.9 KB/code (v40) — most data per '
                               'code, needs a sharp camera',
                         ][_fastDensity],
                         style: Theme.of(context).textTheme.bodySmall,

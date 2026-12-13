@@ -52,16 +52,23 @@ class _SendPageState extends State<SendPage> {
   bool _fastMode = false;
 
   /// Fast-mode QR density: payload bytes per frame (and thus QR version).
-  /// Tiny = small, easy-to-scan codes; Very high = the biggest QR the spec
-  /// allows (v40/EC-L, ~2.9 KB per frame — the most data in one code).
-  static const List<int> _fastDensityChunks = [150, 400, 800, 2930];
+  /// Tiny = small, easy-to-scan codes; Max = the biggest QR the spec allows
+  /// (v40/EC-L, ~2.9 KB per frame). V.high (v30, ~1.7 KB) is the sweet spot
+  /// for phone cameras: v20 (High) decodes easily, v40 (Max) needs ~5+ px
+  /// per module and usually fails at arm's length — v30 sits between.
+  static const List<int> _fastDensityChunks = [150, 400, 800, 1700, 2930];
   static const List<String> _fastDensityLabels = [
-    'Tiny', 'Medium', 'High', 'Very high',
+    'Tiny', 'Med', 'High', 'V.high', 'Max',
   ];
-  int _fastDensity = 3; // Very high (current behaviour)
+  int _fastDensity = 4; // Max (current behaviour)
 
   /// Fast-mode animation rate (the display timer and EncodeConfig.fps).
   int _fastFps = 60;
+
+  /// Robust (compat/txqr) mode animation rate. 12 fps is the encoder's
+  /// comfortable rate; 30 fps is offered for faster devices — the "actual"
+  /// line under the preview shows whether encoding keeps up.
+  int _robustFps = 12;
 
   /// Number of phase-shifted QR channels displayed at once (1, 2 or 4).
   int _channels = 1;
@@ -187,7 +194,7 @@ class _SendPageState extends State<SendPage> {
         'chunkLen': _fastMode
             ? _fastDensityChunks[_fastDensity]
             : 80,
-        'fps': _fastMode ? _fastFps : 12,
+        'fps': _fastMode ? _fastFps : _robustFps,
         'fast': _fastMode,
       },
     );
@@ -331,9 +338,10 @@ class _SendPageState extends State<SendPage> {
     _stopAnimation();
     _lastTickMs = null;
     _actualFps = 0;
-    // Fast mode animates at the selected rate (15/30/60); robust mode
-    // keeps the ~12 fps default.
-    final intervalMs = (1000 ~/ (_fastMode ? _fastFps : 12)).clamp(8, 200);
+    // Fast mode animates at the selected rate (15/30/60); robust mode at
+    // its own selection (12/30).
+    final intervalMs =
+        (1000 ~/ (_fastMode ? _fastFps : _robustFps)).clamp(8, 200);
     _timer = Timer.periodic(Duration(milliseconds: intervalMs), (_) {
       if (!mounted || _frameCount == 0) return;
       final now = DateTime.now().millisecondsSinceEpoch.toDouble();
@@ -653,7 +661,7 @@ class _SendPageState extends State<SendPage> {
                 child: Text(
                   _fastMode
                       ? 'fast_qr encoding, 60 fps — pick the code density.'
-                      : 'conservative small codes, ~12 fps.',
+                      : 'conservative small codes, 12 or 30 fps.',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ),
@@ -661,8 +669,8 @@ class _SendPageState extends State<SendPage> {
           ),
           if (_fastMode) ...[
             const SizedBox(height: 8),
-            // Two stacked rows (density / fps): one Row holding both
-            // segmented buttons plus the hint overflows on phone widths.
+            // Density row; the shared fps row below stays stacked (one Row
+            // with both buttons + hint overflows phone widths).
             Row(
               children: [
                 const Text('Density:'),
@@ -685,26 +693,40 @@ class _SendPageState extends State<SendPage> {
                 ),
               ],
             ),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                const Text('FPS:'),
-                const SizedBox(width: 8),
-                SegmentedButton<int>(
-                  segments: const [
-                    ButtonSegment(value: 15, label: Text('15')),
-                    ButtonSegment(value: 30, label: Text('30')),
-                    ButtonSegment(value: 60, label: Text('60')),
-                  ],
-                  selected: {_fastFps},
-                  showSelectedIcon: false,
-                  onSelectionChanged: _preparing
-                      ? null
-                      : (s) {
-                          setState(() => _fastFps = s.first);
-                          _invalidatePreview();
-                        },
-                ),
+          ],
+          const SizedBox(height: 8),
+          // FPS row — shared with robust mode; the options differ per mode.
+          Row(
+            children: [
+              const Text('FPS:'),
+              const SizedBox(width: 8),
+              SegmentedButton<int>(
+                segments: _fastMode
+                    ? const [
+                        ButtonSegment(value: 15, label: Text('15')),
+                        ButtonSegment(value: 30, label: Text('30')),
+                        ButtonSegment(value: 60, label: Text('60')),
+                      ]
+                    : const [
+                        ButtonSegment(value: 12, label: Text('12')),
+                        ButtonSegment(value: 30, label: Text('30')),
+                      ],
+                selected: {_fastMode ? _fastFps : _robustFps},
+                showSelectedIcon: false,
+                onSelectionChanged: _preparing
+                    ? null
+                    : (s) {
+                        setState(() {
+                          if (_fastMode) {
+                            _fastFps = s.first;
+                          } else {
+                            _robustFps = s.first;
+                          }
+                        });
+                        _invalidatePreview();
+                      },
+              ),
+              if (_fastMode) ...[
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(
@@ -713,6 +735,7 @@ class _SendPageState extends State<SendPage> {
                     ['~150 B/code (v8) — scans from afar',
                      '~400 B/code (v13) — balanced',
                      '~800 B/code (v20) — high capacity',
+                     '~1.7 KB/code (v30) — phone-camera sweet spot',
                      '~2.9 KB/code (v40) — most data per code, '
                      'needs a sharp camera']
                         [_fastDensity],
@@ -720,8 +743,8 @@ class _SendPageState extends State<SendPage> {
                   ),
                 ),
               ],
-            ),
-          ],
+            ],
+          ),
           const SizedBox(height: 8),
           Text(_payloadLabel, style: Theme.of(context).textTheme.bodySmall),
           const SizedBox(height: 8),
@@ -825,7 +848,7 @@ class _SendPageState extends State<SendPage> {
               padding: const EdgeInsets.only(top: 4),
               child: Text(
                 'actual ~${_actualFps.toStringAsFixed(0)} fps'
-                ' (target ${_fastMode ? _fastFps : 12})',
+                ' (target ${_fastMode ? _fastFps : _robustFps})',
                 textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.bodySmall,
               ),

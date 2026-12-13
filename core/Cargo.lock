@@ -1421,6 +1421,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "vqrlib-camera"
+version = "0.1.0"
+dependencies = [
+ "jni",
+ "vqrlib-core",
+]
+
+[[package]]
 name = "vqrlib-capture"
 version = "0.1.0"
 dependencies = [

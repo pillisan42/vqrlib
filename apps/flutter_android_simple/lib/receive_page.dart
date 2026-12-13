@@ -16,11 +16,16 @@ import 'package:camera/camera.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:vqr_camera/vqr_camera.dart';
 import 'package:vqrlib/vqrlib.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'warning_banner.dart';
 import 'yplane.dart';
+
+/// Receive pipeline selector: the camera plugin paths (robust/fast) vs the
+/// native CameraX + Rust-in-pipeline path ([VqrCameraController]).
+enum _ScanMode { robust, fast, native }
 
 class ReceivePage extends StatefulWidget {
   const ReceivePage({super.key});
@@ -66,12 +71,21 @@ class _ReceivePageState extends State<ReceivePage> {
   /// speeds the transfer up (fountain decoding is order-agnostic).
   int _channels = 1;
 
-  /// Fast scan mode: high-resolution camera, every camera frame pushed to the
-  /// decoder (no throttle), and multi-code ingestion on by default — the
-  /// highest-throughput receiving configuration. Matches a sender in Fast
-  /// mode (dense v40 codes need the extra resolution); Robust keeps the
-  /// conservative ~720p + 80 ms throttle setup.
-  bool _fastScan = false;
+  /// Native mode only: request 4K (3840x2160) analysis instead of 1080p.
+  /// Very-high density (v40, 177 modules) needs more pixels per module to
+  /// decode; if the camera has no 4K analysis the HAL falls back to its
+  /// closest supported size (the status line's `res` shows what arrived).
+  bool _native4K = false;
+
+  /// Which receive pipeline to use (see [_ScanMode]).
+  _ScanMode _scanMode = _ScanMode.robust;
+
+  // --- native camera pipeline (vqr_camera) ---------------------------------
+  /// The native controller (CameraX + Rust decode in-pipeline). Null unless
+  /// [_ScanMode.native] is running.
+  VqrCameraController? _native;
+  StreamSubscription<VqrCameraStats>? _nativeStatsSub;
+  StreamSubscription<VqrCompletion>? _nativeCompletionSub;
 
   /// Non-null while a "this will take a long time" warning should show.
   String? _warning;
@@ -106,6 +120,11 @@ class _ReceivePageState extends State<ReceivePage> {
   int _scanUs = 0;
   int _gridCodes = 0;
   int _unionCodes = 0;
+
+  /// Actual camera frame resolution (diagnostics: dense codes need pixels;
+  /// a HAL that silently down-resolves to hit an fps target shows here).
+  int _lastFrameW = 0;
+  int _lastFrameH = 0;
 
   /// Set in [dispose]: [ _teardownInner] must not setState on a defunct
   /// element (its final setState runs synchronously during dispose when no
@@ -142,6 +161,11 @@ class _ReceivePageState extends State<ReceivePage> {
         return;
       }
 
+      if (_scanMode == _ScanMode.native) {
+        await _startNativeScan();
+        return;
+      }
+
       final cameras = await availableCameras();
       if (cameras.isEmpty) {
         _setStatus('No camera available on this device.');
@@ -153,9 +177,24 @@ class _ReceivePageState extends State<ReceivePage> {
       );
       controller = CameraController(
         back,
-        // Fast scan: 1080p for dense v40 codes; robust: ~720p is plenty.
-        _fastScan ? ResolutionPreset.high : ResolutionPreset.medium,
+        // Fast scan: 1080p (veryHigh) — dense codes NEED the pixels:
+        // ResolutionPreset.high is only 720p, which leaves a v25 (High
+        // density) code in a 2x2 grid at ~2.8 px/module and a v40 (Very
+        // high) at ~2 px/module — moiré and blur eat that margin and the
+        // decode yield collapses. 1080p gives ~1.5x more px/module.
+        // Robust mode stays at 480p (80 ms throttle; single low-density
+        // codes are all it needs).
+        _scanMode == _ScanMode.fast
+            ? ResolutionPreset.veryHigh
+            : ResolutionPreset.medium,
         enableAudio: false,
+        // No fps request: a fixed 60 fps AE range makes many HALs drop the
+        // analysis RESOLUTION to hit the rate, which kills dense-code
+        // decoding — and it never actually reached 60 anyway (the camera
+        // plugin's per-frame Java->Dart copy caps the stream at ~30,
+        // flutter/flutter#198219). The Native mode is the high-fps path
+        // (Rust decodes in-pipeline, so 60 fps capture has a chance there).
+        fps: null,
       );
       await controller.initialize();
       if (!mounted) {
@@ -209,6 +248,101 @@ class _ReceivePageState extends State<ReceivePage> {
     }
   }
 
+  /// Starts the native camera pipeline: CameraX delivers frames to the Rust
+  /// scan pool in-pipeline; only diagnostics + completed transfers come back
+  /// to Dart (no raw pixels, no detector isolates).
+  Future<void> _startNativeScan() async {
+    final controller = VqrCameraController(
+      VqrCameraConfig(
+        width: _native4K ? 3840 : 1920,
+        height: _native4K ? 2160 : 1080,
+        // Best-effort 60 fps request (CONTROL_AE_TARGET_FPS_RANGE); the
+        // device falls back to its nearest supported rate. The stats stream
+        // shows what was actually achieved.
+        fps: 60,
+        channels: _channels,
+        scheme: 2, // fast (RaptorQ)
+        // 4 scan workers: dense-code scans are 30-100 ms each, so the pool
+        // size directly sets scan throughput (threads / avg scan time).
+        scanThreads: 4,
+      ),
+    );
+    _nativeStatsSub = controller.statsStream.listen(_onNativeStats);
+    _nativeCompletionSub = controller.completionStream.listen(_onNativeComplete);
+    _native = controller;
+    try {
+      await controller.start();
+      if (!mounted) {
+        await controller.stop();
+        return;
+      }
+      setState(() {
+        _scanning = true;
+        _scanStart = DateTime.now();
+        _warning = null;
+        _status =
+            'Scanning (native pipeline)… point the camera at the animated QR codes.';
+      });
+      _updateWakelock();
+    } on Object catch (e) {
+      _setStatus('Native camera failed: $e');
+      await _teardown();
+    }
+  }
+
+  /// Native diagnostics tick (~4 Hz): drives the same status line as the
+  /// detector-pool path, plus the long-transfer warning.
+  void _onNativeStats(VqrCameraStats s) {
+    if (!mounted || !_scanning) return;
+    final start = _scanStart;
+    String rateTxt = '';
+    if (start != null) {
+      final elSec = DateTime.now().difference(start).inMilliseconds / 1000;
+      if (elSec >= 1) {
+        // Stats ticks arrive every ~250 ms, so newChunks * 4 ≈ codes/s.
+        final codesPerSec = s.newChunks * 4;
+        final kbPerSec =
+            s.chunkLen > 0 ? codesPerSec * s.chunkLen / 1024 : null;
+        final dropPct = s.frames > 0 ? 100.0 * s.drops / s.frames : 0.0;
+        final unionTxt = s.unionPerScan > 0
+            ? ' · union ${s.unionPerScan.toStringAsFixed(1)}/scan'
+            : '';
+        rateTxt = ' · ≈${codesPerSec.toStringAsFixed(1)} codes/s'
+            '${kbPerSec != null ? ' · ≈${kbPerSec.toStringAsFixed(1)} KB/s' : ''}'
+            '\n  cam ${s.camFps.toStringAsFixed(0)}/s'
+            ' · scan ${s.scanFps.toStringAsFixed(0)}/s'
+            ' ${s.avgScanMs.toStringAsFixed(0)}ms'
+            ' · grid ${s.gridPerScan.toStringAsFixed(1)}/scan$unionTxt'
+            ' · drop ${dropPct.toStringAsFixed(0)}%'
+            '${s.res.isNotEmpty ? ' · res ${s.res}' : ''}';
+      }
+    }
+    String? warning;
+    if (start != null && s.progress > 0.02 && _warning == null) {
+      final elapsedSec = DateTime.now().difference(start).inMilliseconds / 1000;
+      final totalSec = elapsedSec / s.progress;
+      if (totalSec > 30) {
+        final est = totalSec >= 60
+            ? '${(totalSec / 60).toStringAsFixed(1)} min'
+            : '${totalSec.round()} s';
+        warning = 'Large transfer — roughly $est total. '
+            'Keep the camera steady and the phone awake.';
+      }
+    }
+    setState(() {
+      _status = 'Scanning… ${(s.progress * 100).toStringAsFixed(0)}%'
+          ' (${s.received}${s.total > 0 ? '/${s.total}' : ''} chunks$rateTxt)';
+      if (warning != null) _warning = warning;
+    });
+  }
+
+  /// Native completion: hand the payload to the same save flow as the
+  /// detector-pool path (which also tears the camera down).
+  void _onNativeComplete(VqrCompletion c) {
+    if (!mounted) return;
+    _onCompleteData(c.payload, c.filename.isEmpty ? null : c.filename);
+  }
+
   /// Spawns the detector pool (see [_detectorIsolate]).
   void _startDetectors() {
     _detectorFrames.setAll(0, List.filled(_detectorCount, null));
@@ -232,9 +366,11 @@ class _ReceivePageState extends State<ReceivePage> {
   void _onFrame(CameraImage image) {
     if (!_scanning || _received != null || _rx == null) return;
     _camFrames++;
+    _lastFrameW = image.width;
+    _lastFrameH = image.height;
     if (_detectorFrames.every((s) => s == null)) return; // pool not ready yet
     try {
-      if (!_fastScan) {
+      if (_scanMode == _ScanMode.robust) {
         // Robust mode: at most one decode attempt per ~80 ms.
         final now = DateTime.now();
         final last = _lastPushAt;
@@ -384,7 +520,8 @@ class _ReceivePageState extends State<ReceivePage> {
             '${kbPerSec != null ? ' · ≈${kbPerSec.toStringAsFixed(1)} KB/s' : ''}'
             '\n  cam ${camFps.toStringAsFixed(0)}/s · scan ${scanPerSec.toStringAsFixed(0)}/s'
             ' ${avgMs.toStringAsFixed(0)}ms · grid ${gridPerScan.toStringAsFixed(1)}/scan'
-            '$unionTxt · drop ${dropPct.toStringAsFixed(0)}%';
+            '$unionTxt · drop ${dropPct.toStringAsFixed(0)}%'
+            '${_lastFrameW > 0 ? ' · res ${_lastFrameW}x${_lastFrameH}' : ''}';
       }
     }
     setState(() {
@@ -525,6 +662,27 @@ class _ReceivePageState extends State<ReceivePage> {
     _scanStart = null;
     _warning = null;
     _updateWakelock();
+    // Native pipeline: stop + dispose the controller and its subscriptions.
+    final native = _native;
+    _native = null;
+    if (native != null) {
+      try {
+        await native.stop();
+      } on Object catch (_) {}
+      try {
+        await native.dispose();
+      } on Object catch (_) {}
+    }
+    final statsSub = _nativeStatsSub;
+    final completionSub = _nativeCompletionSub;
+    _nativeStatsSub = null;
+    _nativeCompletionSub = null;
+    try {
+      await statsSub?.cancel();
+    } on Object catch (_) {}
+    try {
+      await completionSub?.cancel();
+    } on Object catch (_) {}
     final camera = _camera;
     _camera = null;
     if (camera != null) {
@@ -618,33 +776,66 @@ class _ReceivePageState extends State<ReceivePage> {
             children: [
               const Text('Scan mode:'),
               const SizedBox(width: 12),
-              SegmentedButton<bool>(
-                segments: const [
-                  ButtonSegment(value: false, label: Text('Robust')),
-                  ButtonSegment(value: true, label: Text('Fast')),
-                ],
-                selected: {_fastScan},
-                showSelectedIcon: false,
-                onSelectionChanged: _scanning || _starting
-                    ? null
-                    : (s) => setState(() {
-                          _fastScan = s.first;
-                          // Fast scan wants every code it can see; robust
-                          // keeps the single-code throttle setup.
-                          _channels = _fastScan ? 4 : 1;
-                        }),
-              ),
-              const SizedBox(width: 12),
               Expanded(
-                child: Text(
-                  _fastScan
-                      ? '1080p, every frame decoded, up to 4 codes/frame.'
-                      : '~720p, ~12 decodes/s.',
-                  style: Theme.of(context).textTheme.bodySmall,
+                child: SegmentedButton<_ScanMode>(
+                  segments: const [
+                    ButtonSegment(value: _ScanMode.robust, label: Text('Robust')),
+                    ButtonSegment(value: _ScanMode.fast, label: Text('Fast')),
+                    ButtonSegment(value: _ScanMode.native, label: Text('Native')),
+                  ],
+                  selected: {_scanMode},
+                  showSelectedIcon: false,
+                  onSelectionChanged: _scanning || _starting
+                      ? null
+                      : (s) => setState(() {
+                            // Channels are NOT forced: they must match the
+                            // SENDER's channel count. A mismatch degrades
+                            // gracefully (grid split falls back to a union
+                            // scan) but wastes scan time every frame.
+                            _scanMode = s.first;
+                          }),
                 ),
               ),
             ],
           ),
+          // Helper text goes on its OWN line (like the channel helper) —
+          // inline next to the 3-segment button it overflows on phones.
+          const SizedBox(height: 4),
+          Text(
+            _scanMode == _ScanMode.fast
+                ? '1080p, every frame decoded, up to 4 codes/frame.'
+                : _scanMode == _ScanMode.native
+                    ? 'Native CameraX pipeline — Rust decodes in-pipeline, 60 fps request, no pixel copies to Dart. Tap the preview to focus on the code.'
+                    : '~720p, ~12 decodes/s.',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          if (_scanMode == _ScanMode.native) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                const Text('Scan resolution:'),
+                const SizedBox(width: 12),
+                SegmentedButton<int>(
+                  segments: const [
+                    ButtonSegment(value: 0, label: Text('1080p')),
+                    ButtonSegment(value: 1, label: Text('4K')),
+                  ],
+                  selected: {_native4K ? 1 : 0},
+                  showSelectedIcon: false,
+                  onSelectionChanged: _scanning || _starting
+                      ? null
+                      : (s) => setState(() => _native4K = s.first == 1),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '4K analysis gives very-high density codes more pixels per '
+              'module, but scans ~3x slower. If `res` stays 1920x1440, this '
+              'camera has no 4K analysis.',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
           Row(
             children: [
               const Text('QR codes per frame:'),
@@ -679,7 +870,30 @@ class _ReceivePageState extends State<ReceivePage> {
           const SizedBox(height: 12),
           Expanded(
             child: Center(
-              child: _scanning && _camera != null && _camera!.value.isInitialized
+              child: _scanning && _native != null
+                  ? // NO ClipRRect here: hybrid-composition platform views
+                    // get misplaced (top-left bug) inside clipped/transformed
+                    // layers. The camera-plugin branch keeps its rounded clip.
+                    AspectRatio(
+                      aspectRatio: 3 / 4,
+                      // Tap-to-focus: widget-local tap coordinates; the
+                      // native side converts display→sensor space.
+                      child: LayoutBuilder(
+                        builder: (context, c) => GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTapUp: (d) => _native!.focusAt(
+                            d.localPosition.dx,
+                            d.localPosition.dy,
+                            c.maxWidth,
+                            c.maxHeight,
+                          ),
+                          child: _native!.previewWidget(),
+                        ),
+                      ),
+                    )
+                  : _scanning &&
+                        _camera != null &&
+                        _camera!.value.isInitialized
                   ? ClipRRect(
                       borderRadius: BorderRadius.circular(12),
                       child: AspectRatio(

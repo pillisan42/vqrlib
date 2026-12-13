@@ -1,0 +1,27 @@
+name: vqr_camera
+description: >-
+  High-performance camera receiver for vqrlib: CameraX frames are decoded by
+  the vqrlib Rust core inside the native pipeline (grid split + multi-code
+  scan), so only KB-sized wire frames ever cross to Dart — never raw pixels.
+version: 0.1.0
+publish_to: 'none'
+
+environment:
+  sdk: ^3.14.0
+  flutter: ">=3.29.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: org.vqrlib.camera
+        pluginClass: VqrCameraPlugin
