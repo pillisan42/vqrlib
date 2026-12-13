@@ -240,6 +240,10 @@ class _ReceivePageState extends State<ReceivePage> {
       _detectorNext = (idx + 1) % _detectorCount;
       _detectorBusy[idx] = true;
       final plane = image.planes.first; // Y (luma)
+      // Grid-split geometry matching the sender's layout: 4 channels → 2×2,
+      // 2 channels → one row split left/right, 1 channel → no grid.
+      final gridCols = _channels == 4 ? 2 : (_channels == 2 ? 2 : 0);
+      final gridRows = _channels == 4 ? 2 : (_channels == 2 ? 1 : 0);
       _detectorFrames[idx]!.send(<String, Object?>{
         'w': image.width,
         'h': image.height,
@@ -247,6 +251,8 @@ class _ReceivePageState extends State<ReceivePage> {
         'ps': plane.bytesPerPixel ?? 1,
         'px': plane.bytes,
         'max': _channels,
+        'cols': gridCols,
+        'rows': gridRows,
       });
     } on Object catch (e) {
       for (var i = 0; i < _detectorCount; i++) {
@@ -693,9 +699,24 @@ void _detectorIsolate(Map<Object?, Object?> args) {
         rowStride: m['stride'] as int,
         pixelStride: m['ps'] as int,
       );
+      final w = m['w'] as int;
+      final h = m['h'] as int;
       final mx = m['max'] as int? ?? 4;
-      final wires = scanGrayMulti(gray, m['w'] as int, m['h'] as int,
-          maxCodes: mx < 1 ? 1 : (mx > 4 ? 4 : mx));
+      final maxCodes = mx < 1 ? 1 : (mx > 4 ? 4 : mx);
+      final wires = <Uint8List>[];
+      // Grid-split scan first: per-cell single-code scans recover grid
+      // layouts (2x2) that defeat the whole-image multi-code detector.
+      final cols = m['cols'] as int? ?? 0;
+      final rows = m['rows'] as int? ?? 0;
+      if (cols > 1 || rows > 1) {
+        wires.addAll(scanGrayGrid(gray, w, h, cols: cols, rows: rows));
+      }
+      // Still short of the expected count? Also do a whole-frame pass — it
+      // covers layouts that don't match the split (e.g. a one-row sender)
+      // and picks up whatever the misaligned split missed.
+      if (wires.length < maxCodes) {
+        wires.addAll(scanGrayMulti(gray, w, h, maxCodes: maxCodes));
+      }
       out.send(<String, Object?>{'type': 'scan', 'id': id, 'frames': wires});
     } on Object catch (e) {
       out.send(

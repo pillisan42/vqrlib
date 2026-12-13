@@ -16,8 +16,8 @@ use std::ffi::{c_char, c_int, c_void, CString};
 use std::panic::AssertUnwindSafe;
 
 use vqrlib_core::{
-    scan_gray_multi, DecodeConfig, EncodeConfig, ErrorCorrectionLevel, QrBackend, Receiver,
-    Scheme, Sender,
+    scan_gray_grid, scan_gray_multi, DecodeConfig, EncodeConfig, ErrorCorrectionLevel, QrBackend,
+    Receiver, Scheme, Sender,
 };
 
 thread_local! {
@@ -574,6 +574,57 @@ pub unsafe extern "C" fn vqr_scan_gray_multi(
                 unsafe { dup_out(&[], out_len) as *mut c_void }
             }
         }
+    })
+}
+
+/// Layout-aware sibling of [`vqr_scan_gray_multi`]: splits the image into a
+/// `cols` x `rows` grid at the midlines, scans every cell as a single-code
+/// image and returns the union of wire frames (same `[u32 len][frame]...`
+/// packing; free with [`vqr_free`]).
+///
+/// Multi-channel senders that lay codes out in a grid (2x2 for four)
+/// defeat the whole-image multi-code detector, while per-cell single-code
+/// scans recover all of them. Returns the number of codes found (`0` =
+/// none), or NULL on error — message via [`vqr_last_error`].
+#[no_mangle]
+pub unsafe extern "C" fn vqr_scan_gray_grid(
+    width: c_int,
+    height: c_int,
+    pixels: *const u8,
+    len: usize,
+    cols: c_int,
+    rows: c_int,
+    max_per_cell: c_int,
+    out_len: *mut usize,
+) -> *mut c_void {
+    if out_len.is_null() {
+        return std::ptr::null_mut();
+    }
+    unsafe {
+        *out_len = 0;
+    }
+    guard!(std::ptr::null_mut(), {
+        if pixels.is_null() || width <= 0 || height <= 0 {
+            set_error("vqr_scan_gray_grid: null pixels or non-positive dimensions");
+            return std::ptr::null_mut();
+        }
+        let buf = unsafe { std::slice::from_raw_parts(pixels, len) };
+        let frames = scan_gray_grid(
+            width as u32,
+            height as u32,
+            buf,
+            cols.max(1) as usize,
+            rows.max(1) as usize,
+            max_per_cell.max(1) as usize,
+        );
+        // Pack: [u32 len][frame bytes] ...
+        let total = frames.iter().map(|f| 4 + f.len()).sum::<usize>();
+        let mut out = Vec::with_capacity(total);
+        for f in &frames {
+            out.extend_from_slice(&(f.len() as u32).to_le_bytes());
+            out.extend_from_slice(f);
+        }
+        unsafe { dup_out(&out, out_len) as *mut c_void }
     })
 }
 

@@ -88,4 +88,30 @@ void main() {
     expect(utf8.decode(rx.takeData()!), text);
     rx.dispose();
   });
+
+  test('scanGrayGrid recovers all four codes of a 2x2 layout', () {
+    // The 2x2 grid is the layout rqrr's whole-image multi-code detector
+    // fails on (~1 of 4); the grid split must recover all four.
+    final sender = VqrSender(pseudoPayload(400),
+        config: const EncodeConfig(chunkLen: 48, fps: 12));
+    final frames = List.generate(4, (i) => sender.renderGray(i));
+    final fw = frames.first.width, fh = frames.first.height;
+    const gap = 20;
+    final w = fw * 2 + gap, h = fh * 2 + gap;
+    final comp = Uint8List(w * h);
+    for (var i = 0; i < comp.length; i++) {
+      comp[i] = 255;
+    }
+    for (var idx = 0; idx < 4; idx++) {
+      final f = frames[idx];
+      final cx = idx % 2, cy = idx ~/ 2;
+      for (var y = 0; y < fh; y++) {
+        final dst = (cy * (fh + gap) + y) * w + cx * (fw + gap);
+        comp.setRange(dst, dst + fw, f.bytes, y * fw);
+      }
+    }
+    final wires = scanGrayGrid(comp, w, h, cols: 2, rows: 2);
+    expect(wires.length, 4, reason: '2x2 grid split must recover all four');
+  });
+
 }

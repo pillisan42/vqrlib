@@ -509,8 +509,10 @@ class _SendPageState extends State<SendPage> {
   /// 2 or 4 phase-shifted channels side by side, in fixed square cells
   /// exactly [_channelGap] apart (the old Expanded + BoxFit.contain layout
   /// stretched the images across the stage and centred them, leaving large
-  /// dead gaps between columns).
-  static const double _channelGap = 10;
+  /// dead gaps between columns). Wide enough for the dashed separator and
+  /// the receiver's midline split tolerance (~±40 px of aiming error,
+  /// verified in core/tests/dash_split_probe.rs).
+  static const double _channelGap = 28;
 
   Widget _channelGrid() {
     Widget sizedQr(int c, double size) => SizedBox(
@@ -518,29 +520,38 @@ class _SendPageState extends State<SendPage> {
           height: size,
           child: _qrFor(c),
         );
+    // 2 channels → one row; 4 channels → a 2×2 grid.
+    //
+    // A 2×2 grid DEFEATS rqrr's whole-image multi-code detector (~1 of 4
+    // codes decode) — which is why the RECEIVER scans it as a grid of
+    // single-code cells (`scanGrayGrid`, see receive_page) instead of one
+    // multi-code pass. The dashed separators mark the cell boundaries:
+    // they tell the receiver where the split is and help the user aim.
+    final cols = _channels == 4 ? 2 : _channels;
+    final rows = (_channels / cols).ceil();
     return LayoutBuilder(builder: (context, c) {
-      // ONE row (landscape) or ONE column (portrait) — never a 2×2 grid:
-      // rqrr's multi-code detector fails on two-row layouts (a 2×2 grid
-      // decodes ~1 of 4 codes) while single rows/columns decode all of
-      // them perfectly (verified at every code scale, 2-16 px/module).
-      final cols = c.maxHeight > c.maxWidth ? 1 : _channels;
-      final rows = cols == 1 ? _channels : 1;
       final cell = max(0.0, min(
         (c.maxWidth - _channelGap * (cols - 1)) / cols,
         (c.maxHeight - _channelGap * (rows - 1)) / rows,
       ));
+      final gridW = cell * cols + _channelGap * (cols - 1);
       final rowWidgets = <Widget>[];
       for (var r = 0; r < rows; r++) {
         rowWidgets.add(Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             for (var k = 0; k < cols; k++) ...[
-              if (k > 0) const SizedBox(width: _channelGap),
+              if (k > 0)
+                _DashSeparator(
+                    vertical: true, length: cell, gap: _channelGap),
               sizedQr(r * cols + k, cell),
             ],
           ],
         ));
-        if (r < rows - 1) rowWidgets.add(const SizedBox(height: _channelGap));
+        if (r < rows - 1) {
+          rowWidgets.add(
+              _DashSeparator(vertical: false, length: gridW, gap: _channelGap));
+        }
       }
       return Center(
         child: Column(mainAxisSize: MainAxisSize.min, children: rowWidgets),
@@ -912,4 +923,79 @@ void _encodeWorker(Map<Object?, Object?> args) {
     cancelPort.close();
     send(<String, Object?>{'type': 'error', 'message': '$e'});
   }
+}
+/// Dashed separator drawn in the gap between channel codes.
+///
+/// Two jobs: (1) marks the cell boundary for the receiver's grid split
+/// (`scanGrayGrid` splits at the midlines — the dashes sit exactly there),
+/// and (2) gives the user a visual guide for aiming the camera. The dashes
+/// live in the gap strip only — never on the codes — which is what keeps
+/// them from interfering with QR detection (verified in Rust: dashed 2×2 +
+/// per-cell single-code scans decode 4/4 at every code scale).
+class _DashSeparator extends StatelessWidget {
+  const _DashSeparator(
+      {required this.vertical, required this.length, required this.gap});
+
+  final bool vertical;
+  final double length;
+  final double gap;
+
+  static const double thickness = 2;
+  static const double on = 10;
+  static const double off = 6;
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      size: vertical ? Size(gap, length) : Size(length, gap),
+      painter: _DashPainter(
+        vertical: vertical,
+        length: length,
+        gap: gap,
+        color: Theme.of(context).colorScheme.onSurface,
+      ),
+    );
+  }
+}
+
+class _DashPainter extends CustomPainter {
+  const _DashPainter({
+    required this.vertical,
+    required this.length,
+    required this.gap,
+    required this.color,
+  });
+
+  final bool vertical;
+  final double length;
+  final double gap;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()..color = color;
+    final half = _DashSeparator.thickness / 2;
+    final cross = vertical ? size.width / 2 : size.height / 2;
+    var pos = 0.0;
+    var on = true;
+    while (pos < length) {
+      final seg = on ? _DashSeparator.on : _DashSeparator.off;
+      final end = (pos + seg).clamp(0.0, length);
+      if (on) {
+        final rect = vertical
+            ? Rect.fromLTRB(cross - half, pos, cross + half, end)
+            : Rect.fromLTRB(pos, cross - half, end, cross + half);
+        canvas.drawRect(rect, paint);
+      }
+      pos = end;
+      on = !on;
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _DashPainter old) =>
+      old.vertical != vertical ||
+      old.length != length ||
+      old.gap != gap ||
+      old.color != color;
 }

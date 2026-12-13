@@ -81,6 +81,67 @@ pub fn scan_gray_multi(
     })
 }
 
+/// Splits an 8-bit grayscale image into a `cols` x `rows` grid at the
+/// midlines and scans every cell with [`scan_gray_multi`] (`max_per_cell`
+/// codes each), returning the union of all wire frames found.
+///
+/// This is the layout-aware sibling of [`scan_gray_multi`]: multi-channel
+/// senders that lay codes out in a grid (2x2 for four channels) defeat
+/// rqrr's whole-image multi-code detector (it decodes ~1 of 4 two-row
+/// codes), while scanning each cell as a single-code image decodes them
+/// all — verified for dashed-separated grids with split misalignment up
+/// to ~±40 px (about 4% of the frame). Cells are scanned independently, so
+/// one cell's scanner panic never loses the others.
+///
+/// `bytes` is row-major, `width * height` bytes (caller validates the
+/// length; a short buffer is contained as a panic per cell).
+pub fn scan_gray_grid(
+    width: u32,
+    height: u32,
+    bytes: &[u8],
+    cols: usize,
+    rows: usize,
+    max_per_cell: usize,
+) -> Vec<Vec<u8>> {
+    let cols = cols.max(1);
+    let rows = rows.max(1);
+    let w = width as usize;
+    let h = height as usize;
+    if w == 0 || h == 0 || bytes.len() < w * h {
+        return Vec::new();
+    }
+    // Cell boundaries at the midlines (integer split; the outer cells
+    // absorb the remainder pixel).
+    let xs: Vec<usize> = (0..=cols).map(|i| w * i / cols).collect();
+    let ys: Vec<usize> = (0..=rows).map(|i| h * i / rows).collect();
+    let mut out = Vec::new();
+    for cy in 0..rows {
+        for cx in 0..cols {
+            let x0 = xs[cx];
+            let x1 = xs[cx + 1];
+            let y0 = ys[cy];
+            let y1 = ys[cy + 1];
+            let cw = x1 - x0;
+            let ch = y1 - y0;
+            if cw == 0 || ch == 0 {
+                continue;
+            }
+            // Copy the cell out (the scan closure indexes row-major).
+            let mut cell = vec![255u8; cw * ch];
+            for y in 0..ch {
+                let src = (y0 + y) * w + x0;
+                cell[y * cw..(y + 1) * cw].copy_from_slice(&bytes[src..src + cw]);
+            }
+            // Per-cell containment: a scanner panic on one cell skips that
+            // cell only.
+            if let Ok(payloads) = scan_gray_multi(cw as u32, ch as u32, &cell, max_per_cell) {
+                out.extend(payloads);
+            }
+        }
+    }
+    out
+}
+
 /// Rebuilds a payload from QR frames caught in any order, with losses.
 ///
 /// Feed it whatever your camera, screen grab, clipboard or file happens to produce.

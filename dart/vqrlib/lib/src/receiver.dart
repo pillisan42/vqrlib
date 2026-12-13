@@ -290,3 +290,51 @@ List<Uint8List> scanGrayMulti(Uint8List pixels, int width, int height,
     calloc.free(outLen);
   }
 }
+
+/// Layout-aware sibling of [scanGrayMulti]: splits the image into a
+/// `cols` x `rows` grid at the midlines, scans every cell as a single-code
+/// image and returns the union of wire frames found.
+///
+/// Multi-channel senders that lay codes out in a grid (2x2 for four
+/// channels) defeat the whole-image multi-code detector, while per-cell
+/// single-code scans recover all of them — verified for grids with split
+/// misalignment up to ~±40 px. Cells are independent: one bad cell never
+/// loses the others.
+///
+/// [pixels] is row-major, `width * height` bytes, one byte per pixel.
+List<Uint8List> scanGrayGrid(Uint8List pixels, int width, int height,
+    {int cols = 2, int rows = 2, int maxPerCell = 1, VqrLib? lib}) {
+  final ffi = (lib ?? VqrLib.instance).ffi;
+  clearNativeError(ffi);
+  final bytes = Uint8List.fromList(pixels);
+  final outLen = calloc<Size>(1);
+  try {
+    final ptr = withNativeBytes(
+        bytes,
+        (p) => ffi.vqr_scan_gray_grid(width, height, p, bytes.length,
+            cols < 1 ? 1 : cols, rows < 1 ? 1 : rows, maxPerCell < 1 ? 1 : maxPerCell, outLen));
+    if (ptr == nullptr) {
+      throw VqrException('scanGrayGrid',
+          nativeMessage: lastNativeError(ffi) ?? 'unknown error');
+    }
+    final packed = takeBytes(ffi, ptr, outLen.value);
+    if (packed == null || packed.isEmpty) return const <Uint8List>[];
+    // Unpack the [u32 len][frame bytes]... sequence (little-endian, parsed
+    // byte-wise so host endianness is irrelevant).
+    final out = <Uint8List>[];
+    var off = 0;
+    while (off + 4 <= packed.length) {
+      final len = packed[off] |
+          (packed[off + 1] << 8) |
+          (packed[off + 2] << 16) |
+          (packed[off + 3] << 24);
+      off += 4;
+      if (len == 0 || off + len > packed.length) break;
+      out.add(Uint8List.sublistView(packed, off, off + len));
+      off += len;
+    }
+    return out;
+  } finally {
+    calloc.free(outLen);
+  }
+}

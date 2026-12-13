@@ -193,6 +193,17 @@ uint8_t *vqr_scan_gray_multi(int32_t width, int32_t height,
                              const uint8_t *pixels, size_t len,
                              int32_t max_codes, size_t *out_len);
 
+/* Layout-aware scan: splits the image into a cols x rows grid at the
+ * midlines, scans every cell as a single-code image, returns the union of
+ * wire frames (same [u32 len][frame]... packing as vqr_scan_gray_multi;
+ * free with vqr_free). Recovers grid-laid multi-channel codes that defeat
+ * the whole-image multi-code detector. -> packed buffer (NULL = empty);
+ * NULL with vqr_last_error set on invalid arguments. */
+uint8_t *vqr_scan_gray_grid(int32_t width, int32_t height,
+                            const uint8_t *pixels, size_t len,
+                            int32_t cols, int32_t rows,
+                            int32_t max_per_cell, size_t *out_len);
+
 /* Scan RGBA8888. -> VQR_PUSH_* */
 int32_t vqr_receiver_push_rgba(VqrReceiver *receiver,
                                int32_t width, int32_t height,

@@ -7,7 +7,7 @@
 //! channel codes out in one row (landscape) or one column (portrait), never
 //! a 2x2 grid. These tests lock that in.
 
-use vqrlib_core::{scan_gray_multi, EncodeConfig, Sender};
+use vqrlib_core::{scan_gray_grid, scan_gray_multi, EncodeConfig, Sender};
 
 fn mk_sender(seed: u32) -> Sender {
     // Pseudo-random bytes: compresses poorly, so chunk_len actually splits.
@@ -86,4 +86,43 @@ fn blank_image_scans_clean() {
     let blank = vec![255u8; 200 * 200];
     let wires = scan_gray_multi(200, 200, &blank, 8).unwrap();
     assert!(wires.is_empty());
+}
+
+#[test]
+fn scan_gray_grid_recovers_all_four_from_a_2x2() {
+    let s = mk_sender(0x5eed);
+    let fr: Vec<_> = (0..4).map(|i| s.render_gray(i).unwrap()).collect();
+    let fw = fr[0].width as usize;
+    let gap = 20;
+    let w = fw * 2 + gap;
+    let h = fr[0].height as usize * 2 + gap;
+    let mut img = vec![255u8; w * h];
+    for (idx, f) in fr.iter().enumerate() {
+        let cx = idx % 2;
+        let cy = idx / 2;
+        for y in 0..fr[0].height as usize {
+            let dst = (cy * (fr[0].height as usize + gap) + y) * w + cx * (fw + gap);
+            img[dst..dst + fw].copy_from_slice(&f.bytes[y * fw..(y + 1) * fw]);
+        }
+    }
+    // The known-broken path: whole-frame multi-scan.
+    let whole = scan_gray_multi(w as u32, h as u32, &img, 8).unwrap().len();
+    // The grid path: split 2x2, one code per cell.
+    let grid = scan_gray_grid(w as u32, h as u32, &img, 2, 2, 1);
+    assert!(whole < 4, "whole-frame 2x2 is expected to miss codes");
+    assert_eq!(grid.len(), 4, "2x2 grid split must recover all four codes");
+    // 2x1 grid on a side-by-side pair.
+    let pw = fw * 2;
+    let ph = fr[0].height as usize;
+    let mut pimg = vec![255u8; pw * ph];
+    for (idx, f) in fr[..2].iter().enumerate() {
+        for y in 0..ph {
+            let dst = y * pw + idx * fw;
+            pimg[dst..dst + fw].copy_from_slice(&f.bytes[y * fw..(y + 1) * fw]);
+        }
+    }
+    assert_eq!(
+        scan_gray_grid(pw as u32, ph as u32, &pimg, 2, 1, 1).len(),
+        2
+    );
 }

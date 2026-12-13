@@ -458,6 +458,43 @@ class VqrNative {
       ffi.Pointer<ffi.Uint8> Function(
           int, int, ffi.Pointer<ffi.Uint8>, int, int, ffi.Pointer<ffi.Size>)>();
 
+  ffi.Pointer<ffi.Uint8> vqr_scan_gray_grid(
+    int width,
+    int height,
+    ffi.Pointer<ffi.Uint8> pixels,
+    int len,
+    int cols,
+    int rows,
+    int max_per_cell,
+    ffi.Pointer<ffi.Size> out_len,
+  ) {
+    return _vqr_scan_gray_grid(
+      width,
+      height,
+      pixels,
+      len,
+      cols,
+      rows,
+      max_per_cell,
+      out_len,
+    );
+  }
+
+  late final _vqr_scan_gray_gridPtr = _lookup<
+      ffi.NativeFunction<
+          ffi.Pointer<ffi.Uint8> Function(
+              ffi.Int32,
+              ffi.Int32,
+              ffi.Pointer<ffi.Uint8>,
+              ffi.Size,
+              ffi.Int32,
+              ffi.Int32,
+              ffi.Int32,
+              ffi.Pointer<ffi.Size>)>>('vqr_scan_gray_grid');
+  late final _vqr_scan_gray_grid = _vqr_scan_gray_gridPtr.asFunction<
+      ffi.Pointer<ffi.Uint8> Function(int, int, ffi.Pointer<ffi.Uint8>, int,
+          int, int, int, ffi.Pointer<ffi.Size>)>();
+
   int vqr_receiver_push_rgba(
     ffi.Pointer<VqrReceiver> receiver,
     int width,
