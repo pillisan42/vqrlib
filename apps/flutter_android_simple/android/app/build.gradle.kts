@@ -38,6 +38,19 @@ android {
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
+    lint {
+        // The AGP bundled with this Flutter crashes the lint task when Gradle
+        // runs on JDK 17: its CommentDetector calls List.removeLast() — a JDK
+        // 21 API — so `flutter build apk` (release) dies with
+        // NoSuchMethodError before packaging anything. This app does its
+        // static analysis with `flutter analyze` / `dart analyze`, so release
+        // builds skip Android lint. To re-enable: run Gradle on JDK 21+
+        // (e.g. PowerShell: $env:JAVA_HOME='C:\Program Files\Zulu\zulu-21')
+        // and delete this block.
+        checkReleaseBuilds = false
+        abortOnError = false
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

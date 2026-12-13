@@ -26,7 +26,7 @@ class VqrSimpleApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'vqrlib simple',
+      title: 'VQR',
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
         useMaterial3: true,
@@ -50,7 +50,7 @@ class _HomePageState extends State<HomePage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('vqrlib — simple transfer')),
+      appBar: AppBar(title: const Text('VQR')),
       body: IndexedStack(
         index: _tab,
         children: const [ReceivePage(), SendPage()],
