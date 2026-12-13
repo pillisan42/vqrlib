@@ -46,6 +46,13 @@ class _ReceivePageState extends State<ReceivePage> {
   /// speeds the transfer up (fountain decoding is order-agnostic).
   int _channels = 1;
 
+  /// Fast scan mode: high-resolution camera, every camera frame pushed to the
+  /// decoder (no throttle), and multi-code ingestion on by default — the
+  /// highest-throughput receiving configuration. Matches a sender in Fast
+  /// mode (dense v40 codes need the extra resolution); Robust keeps the
+  /// conservative ~720p + 80 ms throttle setup.
+  bool _fastScan = false;
+
   /// Non-null while a "this will take a long time" warning should show.
   String? _warning;
 
@@ -68,8 +75,14 @@ class _ReceivePageState extends State<ReceivePage> {
   /// live data-rate estimate shown next to the frame count.
   int _ingested = 0;
 
+  /// Set in [dispose]: [ _teardownInner] must not setState on a defunct
+  /// element (its final setState runs synchronously during dispose when no
+  /// camera/receiver cleanup was needed).
+  bool _disposed = false;
+
   @override
   void dispose() {
+    _disposed = true;
     _teardown();
     super.dispose();
   }
@@ -108,7 +121,8 @@ class _ReceivePageState extends State<ReceivePage> {
       );
       controller = CameraController(
         back,
-        ResolutionPreset.medium, // ~720p; plenty for QR decoding
+        // Fast scan: 1080p for dense v40 codes; robust: ~720p is plenty.
+        _fastScan ? ResolutionPreset.high : ResolutionPreset.medium,
         enableAudio: false,
       );
       await controller.initialize();
@@ -157,10 +171,13 @@ class _ReceivePageState extends State<ReceivePage> {
     final rx = _rx;
     if (rx == null || !_scanning || _received != null) return;
     try {
-      final now = DateTime.now();
-      final last = _lastPushAt;
-      if (last != null && now.difference(last).inMilliseconds < 80) return;
-      _lastPushAt = now;
+      if (!_fastScan) {
+        // Robust mode: at most one decode attempt per ~80 ms.
+        final now = DateTime.now();
+        final last = _lastPushAt;
+        if (last != null && now.difference(last).inMilliseconds < 80) return;
+        _lastPushAt = now;
+      }
 
       if (image.format.group != ImageFormatGroup.yuv420 ||
           image.planes.isEmpty) {
@@ -355,7 +372,7 @@ class _ReceivePageState extends State<ReceivePage> {
     }
     // Refresh the button/preview immediately — without this the UI keeps
     // showing STOP SCAN and a preview of a disposed controller.
-    if (mounted) {
+    if (mounted && !_disposed) {
       setState(() {
         _status = _received != null
             ? _status
@@ -415,6 +432,37 @@ class _ReceivePageState extends State<ReceivePage> {
             const SizedBox(height: 8),
             WarningBanner(text: _warning!),
           ],
+          Row(
+            children: [
+              const Text('Scan mode:'),
+              const SizedBox(width: 12),
+              SegmentedButton<bool>(
+                segments: const [
+                  ButtonSegment(value: false, label: Text('Robust')),
+                  ButtonSegment(value: true, label: Text('Fast')),
+                ],
+                selected: {_fastScan},
+                showSelectedIcon: false,
+                onSelectionChanged: _scanning || _starting
+                    ? null
+                    : (s) => setState(() {
+                          _fastScan = s.first;
+                          // Fast scan wants every code it can see; robust
+                          // keeps the single-code throttle setup.
+                          _channels = _fastScan ? 4 : 1;
+                        }),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  _fastScan
+                      ? '1080p, every frame decoded, up to 4 codes/frame.'
+                      : '~720p, ~12 decodes/s.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+            ],
+          ),
           Row(
             children: [
               const Text('QR codes per frame:'),

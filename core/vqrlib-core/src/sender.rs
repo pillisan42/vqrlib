@@ -65,10 +65,11 @@ impl Sender {
             return Err(Error::Config("payload produced no frames".into()));
         }
 
-        let ec = config.error_correction.to_txqr();
         let matrices = wire
             .iter()
-            .map(|frame| txqr::qr::encode(frame, ec).map_err(Error::from))
+            .map(|frame| {
+                crate::qr::encode(frame, config.error_correction, config.qr_backend)
+            })
             .collect::<Result<Vec<_>>>()?;
 
         Ok(Self {

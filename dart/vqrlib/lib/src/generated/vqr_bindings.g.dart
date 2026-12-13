@@ -826,6 +826,9 @@ final class VqrEncodeConfig extends ffi.Struct {
 
   @ffi.Int32()
   external int fps;
+
+  @ffi.Int32()
+  external int qr_backend;
 }
 
 const int _VCRT_COMPILER_PREPROCESSOR = 1;

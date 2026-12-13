@@ -50,7 +50,8 @@ library;
 
 export 'src/buffers.dart';
 export 'src/capture.dart' show VqrCapture;
-export 'src/encode_config.dart' show Scheme, EcLevel, PushResult, CaptureKind, EncodeConfig;
+export 'src/encode_config.dart'
+    show Scheme, EcLevel, QrBackend, PushResult, CaptureKind, EncodeConfig;
 export 'src/errors.dart' show VqrException, VqrDisposedException, VqrLibraryNotFoundException;
 export 'src/images.dart' show GrayFrame, RgbaImage;
 export 'src/native_lib.dart' show VqrLib;

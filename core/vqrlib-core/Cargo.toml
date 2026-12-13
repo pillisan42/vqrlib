@@ -18,6 +18,9 @@ brotli = ["dep:brotli"]
 # QR rendering + recognition + GIF assembly are always on: the library is
 # useless without them. Only compression is optional.
 txqr = { workspace = true, default-features = false, features = ["qr"] }
+# Fast QR matrix generation (QrBackend::Fast). ~12x faster than the qrcode
+# crate at equal output; used for high-throughput sends.
+fast_qr = { workspace = true }
 # Direct QR detection for multi-code pushes (`push_gray_multi`); same
 # version txqr's "qr" feature uses, so the crates unify.
 rqrr = "0.11"

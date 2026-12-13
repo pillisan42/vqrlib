@@ -46,6 +46,17 @@ class _SendPageState extends State<SendPage> {
 
   bool _compress = false; // brotli compression toggle
 
+  /// Fast mode: `fast_qr` encoder (12-16x faster to encode) and a 60 fps
+  /// animation. Robust mode (default) keeps the conservative settings.
+  bool _fastMode = false;
+
+  /// Fast-mode QR density: payload bytes per frame (and thus QR version).
+  /// Tiny = small, easy-to-scan codes; High = the biggest QR the spec allows
+  /// (v40/EC-L, ~2.9 KB per frame — the most data in one code).
+  static const List<int> _fastDensityChunks = [150, 800, 2930];
+  static const List<String> _fastDensityLabels = ['Tiny', 'Medium', 'High'];
+  int _fastDensity = 2; // High (current behaviour)
+
   /// Number of phase-shifted QR channels displayed at once (1, 2 or 4).
   int _channels = 1;
 
@@ -158,8 +169,13 @@ class _SendPageState extends State<SendPage> {
         'payload': payload,
         'brotli': _compress,
         'filename': _payloadName,
-        'chunkLen': 80,
+        // Fast mode carries its density in chunkLen (see _fastDensityChunks);
+        // robust mode keeps the conservative 80-byte chunks.
+        'chunkLen': _fastMode
+            ? _fastDensityChunks[_fastDensity]
+            : 80,
         'fps': 12,
+        'fast': _fastMode,
       },
     );
   }
@@ -259,7 +275,9 @@ class _SendPageState extends State<SendPage> {
 
   void _startAnimation() {
     _stopAnimation();
-    const intervalMs = 83; // ~12 fps, matching EncodeConfig.fps
+    // Fast mode animates at 60 fps (EncodeConfig.fps = 60); robust mode
+    // keeps the ~12 fps default.
+    final intervalMs = _fastMode ? 16 : 83;
     _timer = Timer.periodic(Duration(milliseconds: intervalMs), (_) {
       if (!mounted || _frameCount == 0) return;
       setState(() {
@@ -417,6 +435,80 @@ class _SendPageState extends State<SendPage> {
             ],
           ),
           const SizedBox(height: 8),
+          Row(
+            children: [
+              const Text('Mode:'),
+              const SizedBox(width: 12),
+              SegmentedButton<bool>(
+                segments: const [
+                  ButtonSegment(value: false, label: Text('Robust')),
+                  ButtonSegment(value: true, label: Text('Fast')),
+                ],
+                selected: {_fastMode},
+                showSelectedIcon: false,
+                onSelectionChanged: _preparing
+                    ? null
+                    : (s) {
+                        _stopAnimation();
+                        setState(() => _fastMode = s.first);
+                        if (_payload != null) {
+                          // Re-encode immediately so the preview matches.
+                          _start();
+                        }
+                      },
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  _fastMode
+                      ? 'fast_qr encoding, 60 fps — pick the code density.'
+                      : 'conservative small codes, ~12 fps.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+            ],
+          ),
+          if (_fastMode) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                const Text('Density:'),
+                const SizedBox(width: 12),
+                SegmentedButton<int>(
+                  segments: [
+                    for (var i = 0; i < _fastDensityLabels.length; i++)
+                      ButtonSegment(value: i, label: Text(_fastDensityLabels[i])),
+                  ],
+                  selected: {_fastDensity},
+                  showSelectedIcon: false,
+                  onSelectionChanged: _preparing
+                      ? null
+                      : (s) {
+                          _stopAnimation();
+                          setState(() => _fastDensity = s.first);
+                          if (_payload != null) {
+                            // Re-encode immediately so the preview matches.
+                            _start();
+                          }
+                        },
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    // ~bytes per QR code and the resulting QR version
+                    // (payload + ~16 B wire header, EC-L).
+                    ['~150 B/code (v8) — scans from afar',
+                     '~800 B/code (v20) — balanced',
+                     '~2.9 KB/code (v40) — most data per code, '
+                     'needs a sharp camera']
+                        [_fastDensity],
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 8),
           Text(_payloadLabel, style: Theme.of(context).textTheme.bodySmall),
           const SizedBox(height: 8),
           Row(
@@ -540,13 +632,18 @@ void _encodeWorker(Map<Object?, Object?> args) {
   VqrSender? sender;
   try {
     final payload = args['payload'] as Uint8List;
+    final fast = args['fast'] as bool? ?? false;
     final sndr = VqrSender(
       payload,
       config: EncodeConfig(
+        // Fast: fast_qr encoder, 60 fps, chunk size chosen by the density
+        // selector. Robust: conservative small chunks.
         chunkLen: args['chunkLen'] as int,
-        fps: args['fps'] as int,
+        fps: fast ? 60 : args['fps'] as int,
         brotli: args['brotli'] as bool,
         filename: args['filename'] as String?,
+        qrBackend: fast ? QrBackend.fast : null,
+        ecLevel: fast ? EcLevel.low : null,
       ),
     );
     sender = sndr; // kept for disposal in the catch path

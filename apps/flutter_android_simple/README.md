@@ -10,6 +10,29 @@ as the other demos but with a minimal UI:
   dialog (Storage Access Framework — the user picks the folder/file, no
   storage permission needed).
 
+## Send / receive modes
+
+Both pages have a **Robust / Fast** segmented control:
+
+- **Robust** (default) — the conservative setup: small QR codes
+  (`chunk_len` 80 send / ~720p scan), `qrcode`-crate encoding, ~12 fps
+  animation, ~12 decodes/s. Works on the worst cameras and smallest screens.
+- **Fast** — maximum throughput: the `fast_qr` encoder (~12-16x faster to
+  encode), a 60 fps animation, and on the receiver a 1080p camera with every
+  frame decoded and up to 4 codes ingested per frame. A **density** selector
+  picks the QR size:
+  - **Tiny** — ~150 B per code (v8): small, scannable from a distance or on
+    a tiny screen.
+  - **Medium** — ~800 B per code (v20): balanced.
+  - **High** — ~2.9 KB per code (v40, EC-L — the most data a single QR can
+    hold): fastest transfers, but needs a sharp camera and a reasonably
+    large display; fall back to a lower density or Robust when scanning
+    proves unreliable.
+
+The wire format is identical in both modes — a Fast sender and a Robust
+receiver interoperate fine (the QR mask/version choices may differ, which
+no decoder cares about).
+
 ## Compatibility
 
 - **Android 10 (API 29) through the latest release** (`minSdk = 29`).

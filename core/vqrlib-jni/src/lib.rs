@@ -692,6 +692,10 @@ fn build_config(
         scale: if scale > 0 { scale as u32 } else { d.scale },
         quiet_zone: if quiet_zone >= 0 { quiet_zone as u32 } else { d.quiet_zone },
         fps: if fps > 0 { fps as u32 } else { d.fps },
+        // The JNI signature does not carry a backend yet; Java callers get the
+        // library default (robust). The fast_qr backend is exposed via the C
+        // ABI (Dart/Flutter) and the Rust API.
+        qr_backend: d.qr_backend,
     }
 }
 

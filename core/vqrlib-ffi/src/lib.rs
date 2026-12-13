@@ -16,7 +16,7 @@ use std::ffi::{c_char, c_int, c_void, CString};
 use std::panic::AssertUnwindSafe;
 
 use vqrlib_core::{
-    DecodeConfig, EncodeConfig, ErrorCorrectionLevel, Receiver, Scheme, Sender,
+    DecodeConfig, EncodeConfig, ErrorCorrectionLevel, QrBackend, Receiver, Scheme, Sender,
 };
 
 thread_local! {
@@ -180,6 +180,10 @@ pub struct VqrEncodeConfig {
     pub quiet_zone: c_int,
     /// Animation fps. `<= 0` selects the default (12).
     pub fps: c_int,
+    /// QR encoder backend: 0 = robust (`qrcode` crate, default), 1 = fast
+    /// (`fast_qr`, ~12-16x faster matrix generation). Negative selects robust.
+    /// Only affects `Sender::new`; the wire format is backend-independent.
+    pub qr_backend: c_int,
 }
 
 impl Default for VqrEncodeConfig {
@@ -197,6 +201,7 @@ impl Default for VqrEncodeConfig {
             scale: d.scale as c_int,
             quiet_zone: d.quiet_zone as c_int,
             fps: d.fps as c_int,
+            qr_backend: d.qr_backend.to_code(),
         }
     }
 }
@@ -229,6 +234,7 @@ impl VqrEncodeConfig {
             scale: if self.scale > 0 { self.scale as u32 } else { d.scale },
             quiet_zone: if self.quiet_zone >= 0 { self.quiet_zone as u32 } else { d.quiet_zone },
             fps: if self.fps > 0 { self.fps as u32 } else { d.fps },
+            qr_backend: QrBackend::from_code(self.qr_backend),
         }
     }
 }

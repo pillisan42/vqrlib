@@ -22,6 +22,9 @@ categories = ["network-programming", "encoding"]
 #   Fast   = RaptorQ (RFC 6330), any k frames reconstruct
 #   Compat = byte-for-byte the original Go txqr reader
 txqr = { version = "0.2", default-features = false, features = ["qr", "compress"] }
+# Fast QR matrix generation backend (EncodeConfig::qr_backend = Fast). Matrix
+# output is interchangeable with the qrcode crate used by txqr::qr.
+fast_qr = "0.14"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
 # Brotli payload compression (vqrlib envelope layer). Pure Rust, wasm-safe.
 brotli = "3"

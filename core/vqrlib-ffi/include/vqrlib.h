@@ -49,6 +49,9 @@ typedef struct VqrCapture  VqrCapture;
 #define VQR_SCHEME_COMPAT 1  /* byte-for-byte github.com/divan/txqr (Go)       */
 
 /* QR error correction level. */
+#define VQR_QRBACKEND_ROBUST 0  /* qrcode crate via txqr::qr (default)      */
+#define VQR_QRBACKEND_FAST   1  /* fast_qr: ~12-16x faster matrix generation */
+
 #define VQR_EC_L 0  /* ~7%  recovery */
 #define VQR_EC_M 1  /* ~15% recovery (default) */
 #define VQR_EC_Q 2  /* ~25% recovery */
@@ -106,6 +109,7 @@ typedef struct {
     int32_t scale;        /* pixels per QR module; <= 0 -> 6            */
     int32_t quiet_zone;   /* white border in modules; < 0 -> 4          */
     int32_t fps;          /* animation fps; <= 0 -> 12                  */
+    int32_t qr_backend;   /* VQR_QRBACKEND_*; < 0 -> robust (default)   */
 } VqrEncodeConfig;
 
 /* Fills `cfg` with the library defaults. */

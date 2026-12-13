@@ -109,6 +109,62 @@ impl ErrorCorrectionLevel {
     }
 }
 
+/// Which QR encoder produces the module matrices.
+///
+/// Both backends emit the same thing — a module matrix for one byte-mode segment
+/// at the requested error-correction level — and the output is interchangeable on
+/// the wire: a receiver built with either backend decodes frames from either.
+/// The choice only affects how fast `Sender::new` runs and how dense the codes
+/// may become.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum QrBackend {
+    /// The battle-tested `qrcode` crate (via `txqr::qr`). Slower (~1 ms/frame)
+    /// but the most conservative encoder available. The default.
+    #[default]
+    Robust,
+    /// [`fast_qr`](https://crates.io/crates/fast_qr): ~12-16x faster matrix
+    /// generation, verified against `rqrr` round-trips. Same wire format, same
+    /// version selection; only the mask choice may differ (both conforming).
+    Fast,
+}
+
+impl QrBackend {
+    /// Parses the wire names `"robust"` / `"fast"` (case-insensitive).
+    pub fn parse(name: &str) -> Result<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "robust" => Ok(QrBackend::Robust),
+            "fast" => Ok(QrBackend::Fast),
+            other => Err(Error::Config(format!(
+                "unknown qr backend '{other}'; expected 'robust' or 'fast'"
+            ))),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            QrBackend::Robust => "robust",
+            QrBackend::Fast => "fast",
+        }
+    }
+
+    /// Numeric code used across the C ABI and JNI boundaries.
+    pub fn to_code(self) -> i32 {
+        match self {
+            QrBackend::Robust => 0,
+            QrBackend::Fast => 1,
+        }
+    }
+
+    /// Inverse of [`QrBackend::to_code`]; anything unknown falls back to
+    /// [`QrBackend::Robust`].
+    pub fn from_code(code: i32) -> Self {
+        match code {
+            1 => QrBackend::Fast,
+            _ => QrBackend::Robust,
+        }
+    }
+}
+
 /// Sender-side options.
 ///
 /// Start from [`EncodeConfig::default()``] and override what you need — every field
@@ -148,6 +204,8 @@ pub struct EncodeConfig {
     pub quiet_zone: u32,
     /// Animation frame rate for GIF output and for the sender's display timer.
     pub fps: u32,
+    /// Which QR encoder produces the matrices. See [`QrBackend`].
+    pub qr_backend: QrBackend,
 }
 
 impl Default for EncodeConfig {
@@ -163,6 +221,7 @@ impl Default for EncodeConfig {
             scale: 6,
             quiet_zone: 4,
             fps: 12,
+            qr_backend: QrBackend::Robust,
         }
     }
 }
@@ -187,6 +246,26 @@ impl EncodeConfig {
             error_correction: ErrorCorrectionLevel::Q,
             scale: 8,
             fps: 8,
+            ..Default::default()
+        }
+    }
+
+    /// Maximum-throughput sender config: the [`QrBackend::Fast`] encoder, the
+    /// biggest QR code that fits the spec (version 40, EC-L — 2953 bytes of
+    /// byte-mode data, the most a single QR can hold), and a 60 fps animation.
+    ///
+    /// Dense v40 codes need a sharp camera and a reasonably large display; drop
+    /// to [`EncodeConfig::default()`] knobs (smaller `chunk_len`, higher EC)
+    /// when scanning proves unreliable.
+    pub fn turbo() -> Self {
+        Self {
+            // v40/EC-L byte-mode capacity is 2953 bytes (verified: 2954 fails);
+            // the wire header ("code/len/total|") eats ~16 of them, so 2930 is
+            // the safe maximum payload per frame.
+            chunk_len: 2930,
+            error_correction: ErrorCorrectionLevel::L,
+            fps: 60,
+            qr_backend: QrBackend::Fast,
             ..Default::default()
         }
     }

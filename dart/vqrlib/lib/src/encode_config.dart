@@ -61,6 +61,35 @@ enum EcLevel {
       );
 }
 
+/// QR encoder backend — which native encoder produces the QR matrices.
+///
+/// Both backends emit identical wire-format frames; the choice only affects
+/// how fast [VqrSender] encoding runs (and, with [QrBackend.fast], how dense
+/// the codes may become).
+enum QrBackend {
+  /// The battle-tested `qrcode` crate (~1 ms/frame). The default.
+  robust(0, 'robust'),
+
+  /// `fast_qr`: ~12-16x faster matrix generation, verified with rqrr
+  /// round-trips. Same version selection; only the mask choice may differ.
+  fast(1, 'fast');
+
+  const QrBackend(this.code, this.wireName);
+
+  /// The `int32` value passed across the C ABI.
+  final int code;
+
+  /// The name reported on the wire.
+  final String wireName;
+
+  /// Maps a C ABI code back to a [QrBackend]; unknown codes become
+  /// [QrBackend.robust].
+  static QrBackend fromCode(int code) => QrBackend.values.firstWhere(
+        (b) => b.code == code,
+        orElse: () => QrBackend.robust,
+      );
+}
+
 /// Outcome of a `vqr_receiver_push_*` call.
 enum PushResult {
   /// Nothing usable in this input (no QR code found, or a foreign QR code).
@@ -137,6 +166,7 @@ enum CaptureKind {
 /// | [scale]      | 6       | `<= 0`                 |
 /// | [quietZone]  | 4       | `< 0`                  |
 /// | [fps]        | 12      | `<= 0`                 |
+/// | [qrBackend]  | robust  | `< 0`                  |
 ///
 /// ```dart
 /// final cfg = EncodeConfig(
@@ -161,6 +191,7 @@ class EncodeConfig {
     this.scale,
     this.quietZone,
     this.fps,
+    this.qrBackend,
   });
 
   /// All-library-defaults configuration.
@@ -203,6 +234,11 @@ class EncodeConfig {
   /// Animation frame rate. `null`/`<= 0` → 12.
   final int? fps;
 
+  /// Which native QR encoder produces the matrices. `null` →
+  /// [QrBackend.robust]. [QrBackend.fast] is ~12-16x faster to encode; the
+  /// wire format is identical either way.
+  final QrBackend? qrBackend;
+
   /// Returns a copy with the given fields replaced.
   EncodeConfig copyWith({
     Scheme? scheme,
@@ -215,6 +251,7 @@ class EncodeConfig {
     int? scale,
     int? quietZone,
     int? fps,
+    QrBackend? qrBackend,
   }) =>
       EncodeConfig(
         scheme: scheme ?? this.scheme,
@@ -227,6 +264,7 @@ class EncodeConfig {
         scale: scale ?? this.scale,
         quietZone: quietZone ?? this.quietZone,
         fps: fps ?? this.fps,
+        qrBackend: qrBackend ?? this.qrBackend,
       );
 
   /// Writes this configuration into the C struct [cfg].
@@ -259,6 +297,7 @@ class EncodeConfig {
     cfg.ref.scale = scale ?? 0; // <= 0 -> library default
     cfg.ref.quiet_zone = quietZone ?? -1; // < 0 -> library default
     cfg.ref.fps = fps ?? 0; // <= 0 -> library default
+    cfg.ref.qr_backend = qrBackend?.code ?? -1; // < 0 -> library default (robust)
   }
 
   /// Converts a filled-in native [VqrEncodeConfig] (e.g. the one produced by
@@ -272,6 +311,7 @@ class EncodeConfig {
         scale: cfg.scale,
         quietZone: cfg.quiet_zone,
         fps: cfg.fps,
+        qrBackend: QrBackend.fromCode(cfg.qr_backend),
       );
 
   @override
@@ -282,5 +322,6 @@ class EncodeConfig {
       'brotli: ${brotli ?? false}, '
       'filename: ${filename ?? "none"}, '
       'ecLevel: ${ecLevel ?? "default"}, scale: ${scale ?? "default"}, '
-      'quietZone: ${quietZone ?? "default"}, fps: ${fps ?? "default"})';
+      'quietZone: ${quietZone ?? "default"}, fps: ${fps ?? "default"}, '
+      'qrBackend: ${qrBackend ?? "default"})';
 }
