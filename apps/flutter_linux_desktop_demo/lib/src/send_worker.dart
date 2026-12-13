@@ -95,10 +95,16 @@ class SendWorker {
   }
 
   /// Encode [payload] and start looping frames at [config]'s fps.
+  ///
+  /// [channels] > 1 plays phase-shifted copies of the loop side by side:
+  /// each tick delivers the PNGs for all channels (channel k shows frame
+  /// `i + k·frameCount/channels`), so a multi-QR receiver sees more coverage
+  /// per camera frame.
   void start({
     required Uint8List payload,
     required EncodeConfig config,
     required String? libPath,
+    int channels = 1,
   }) {
     _send({
       'cmd': SendCmd.start,
@@ -111,6 +117,8 @@ class SendWorker {
       'quietZone': config.quietZone ?? 4,
       'fps': config.fps ?? 12,
       'libPath': libPath,
+      'qrBackend': config.qrBackend?.code ?? 0,
+      'channels': channels,
     });
   }
 
@@ -134,6 +142,7 @@ class SendWorker {
       'quietZone': config.quietZone ?? 4,
       'fps': config.fps ?? 12,
       'libPath': libPath,
+      'qrBackend': config.qrBackend?.code ?? 0,
     });
   }
 
@@ -174,6 +183,7 @@ EncodeConfig _cfgFrom(Map<String, Object?> m) => EncodeConfig(
   scale: (m['scale'] as int?) ?? 0,
   quietZone: (m['quietZone'] as int?) ?? 4,
   fps: (m['fps'] as int?) ?? 12,
+  qrBackend: QrBackend.fromCode((m['qrBackend'] as int?) ?? 0),
 );
 
 void _sendEntry(_BootArgs args) {
@@ -224,13 +234,21 @@ void _sendEntry(_BootArgs args) {
             'payloadLen': s.payloadLen,
             'periodMs': periodMs,
           });
+          final channels = (m['channels'] as int?) ?? 1;
           timer = Timer.periodic(Duration(milliseconds: periodMs), (_) {
             final sn = sender;
             if (sn == null) return;
             try {
-              final png = sn.renderPng(index);
-              args.ui.send({'ev': SendEv.frame, 'index': index, 'png': png});
-              index = (index + 1) % s.frameCount;
+              // One PNG per channel: channel k is phase-shifted by
+              // k·frameCount/channels frames. With channels == 1 this is
+              // exactly the old single-frame behaviour.
+              final fc = s.frameCount;
+              final pngs = <Uint8List>[];
+              for (var k = 0; k < channels; k++) {
+                pngs.add(sn.renderPng((index + (fc * k) ~/ channels) % fc));
+              }
+              args.ui.send({'ev': SendEv.frame, 'index': index, 'pngs': pngs});
+              index = (index + 1) % fc;
             } on Object catch (e) {
               timer?.cancel();
               timer = null;

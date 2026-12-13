@@ -1,4 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">vqrlib demo</string>
+
+    <string-array name="modes">
+        <item>Robust</item>
+        <item>Fast (fast_qr)</item>
+    </string-array>
+
+    <string-array name="densities">
+        <item>Tiny (~150 B)</item>
+        <item>Medium (~800 B)</item>
+        <item>High (~2.9 KB)</item>
+    </string-array>
+
+    <string-array name="fast_fps">
+        <item>15</item>
+        <item>30</item>
+        <item>60</item>
+    </string-array>
+
+    <string-array name="channels">
+        <item>1</item>
+        <item>2</item>
+        <item>4</item>
+    </string-array>
 </resources>

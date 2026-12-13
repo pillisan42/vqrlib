@@ -29,6 +29,7 @@ public final class EncodeConfig {
     private int scale = UNSPECIFIED;
     private int quietZone = UNSPECIFIED;
     private int fps = UNSPECIFIED;
+    private int qrBackend = UNSPECIFIED;      // -1 means "default" (robust)
 
     public EncodeConfig() {}
 
@@ -62,6 +63,9 @@ public final class EncodeConfig {
     public EncodeConfig scale(int v) { this.scale = v; return this; }
     public EncodeConfig quietZone(int v) { this.quietZone = v; return this; }
     public EncodeConfig fps(int v) { this.fps = v; return this; }
+    /** QR encoder backend: 0 = robust (qrcode crate, default), 1 = fast (fast_qr,
+     *  ~12-16x faster matrix generation). Negative = library default. */
+    public EncodeConfig qrBackend(int v) { this.qrBackend = v; return this; }
 
     public int chunkLen() { return chunkLen; }
     public Scheme scheme() { return scheme; }
@@ -73,6 +77,7 @@ public final class EncodeConfig {
     public int scale() { return scale; }
     public int quietZone() { return quietZone; }
     public int fps() { return fps; }
+    public int qrBackend() { return qrBackend; }
 
     @Override
     public String toString() {
@@ -80,6 +85,7 @@ public final class EncodeConfig {
                 + ", redundancy=" + redundancy + ", compressed=" + compressed
                 + ", brotli=" + brotli + ", filename=" + filename
                 + ", ecLevel=" + ecLevel + ", scale=" + scale
-                + ", quietZone=" + quietZone + ", fps=" + fps + "}";
+                + ", quietZone=" + quietZone + ", fps=" + fps
+                + ", qrBackend=" + qrBackend + "}";
     }
 }

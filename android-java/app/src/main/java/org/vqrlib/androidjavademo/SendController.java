@@ -25,7 +25,8 @@ final class SendController {
 
     interface Callback {
         void onStarted(int frameCount, long payloadBytes, long wireBytes, float loopSeconds, int fps);
-        void onFrame(int index, int frameCount, Bitmap bitmap, int pngBytes);
+        /** One bitmap per QR channel, phase-shifted (channel k shows frame k·N/channels). */
+        void onFrame(int index, int frameCount, Bitmap[] bitmaps, int pngBytes);
         void onFinished(String reason);
         void onSendError(String message);
     }
@@ -46,13 +47,13 @@ final class SendController {
     }
 
     /** Starts the frame loop. Returns immediately; work happens off the main thread. */
-    void start(final byte[] payload, final EncodeConfig cfg, final int fps) {
+    void start(final byte[] payload, final EncodeConfig cfg, final int fps, final int channels) {
         stop();
         running = true;
         Thread t = new Thread(new Runnable() {
             @Override
             public void run() {
-                loop(payload, cfg, fps);
+                loop(payload, cfg, fps, channels);
             }
         }, "vqr-send-loop");
         t.setDaemon(true);
@@ -78,7 +79,7 @@ final class SendController {
         running = false;
     }
 
-    private void loop(byte[] payload, EncodeConfig cfg, int fps) {
+    private void loop(byte[] payload, EncodeConfig cfg, int fps, int channels) {
         VqrSender sender = null;
         try {
             sender = new VqrSender(payload, cfg);
@@ -97,24 +98,37 @@ final class SendController {
             });
 
             final long intervalNs = fps > 0 ? (1_000_000_000L / fps) : 100_000_000L;
+            final int nCh = Math.max(1, channels);
             long nextTick = System.nanoTime();
             int index = 0;
 
             while (running) {
-                // Encode + decode happen HERE, off the main thread.
-                final byte[] png = sender.renderPng(index);
-                final Bitmap bmp = BitmapFactory.decodeByteArray(png, 0, png.length);
-                if (bmp == null) {
-                    throw new VqrException("could not decode rendered PNG frame " + index);
+                // Encode + decode happen HERE, off the main thread. With N channels
+                // each tick renders N phase-shifted frames (channel k starts at
+                // frame k·frameCount/N) so one camera capture ingests N chunks.
+                final Bitmap[] bmps = new Bitmap[nCh];
+                int pngBytesSum = 0;
+                for (int k = 0; k < nCh; k++) {
+                    int idxK = (index + k * frameCount / nCh) % frameCount;
+                    byte[] png = sender.renderPng(idxK);
+                    Bitmap bmp = BitmapFactory.decodeByteArray(png, 0, png.length);
+                    if (bmp == null) {
+                        throw new VqrException("could not decode rendered PNG frame " + idxK);
+                    }
+                    bmps[k] = bmp;
+                    pngBytesSum += png.length;
                 }
+                final int pngBytes = pngBytesSum;
                 final int idx = index;
                 main.post(new Runnable() {
                     @Override
                     public void run() {
                         if (running) {
-                            callback.onFrame(idx, frameCount, bmp, png.length);
+                            callback.onFrame(idx, frameCount, bmps, pngBytes);
                         } else {
-                            bmp.recycle();
+                            for (Bitmap b : bmps) {
+                                if (b != null) b.recycle();
+                            }
                         }
                     }
                 });

@@ -92,6 +92,11 @@ public class MainActivity extends AppCompatActivity
     private TextInputEditText etFps;
     private TextInputEditText etScale;
     private MaterialButtonToggleGroup tgScheme;
+    private MaterialButtonToggleGroup tgFastMode;
+    private Spinner spDensity;
+    private MaterialButtonToggleGroup tgFastFps;
+    private MaterialButtonToggleGroup tgChannels;
+    private ImageView[] channelViews;
     private MaterialCheckBox cbCompressed;
     private MaterialCheckBox cbBrotli;
     private Spinner spEc;
@@ -114,6 +119,7 @@ public class MainActivity extends AppCompatActivity
     private TextView tvRecvStatus;
     private TextView tvRecvStats;
     private TextView tvRecvResult;
+    private Spinner spCodes;
     private MaterialButton btnSavePayload;
     private MaterialButton btnSelfTest;
     private ReceiveController receiveController;
@@ -143,6 +149,22 @@ public class MainActivity extends AppCompatActivity
         etFps = findViewById(R.id.etFps);
         etScale = findViewById(R.id.etScale);
         tgScheme = findViewById(R.id.tgScheme);
+        tgFastMode = findViewById(R.id.tgFastMode);
+        spDensity = findViewById(R.id.spDensity);
+        tgFastFps = findViewById(R.id.tgFastFps);
+        tgChannels = findViewById(R.id.tgChannels);
+        channelViews = new ImageView[] {
+                ivQr, findViewById(R.id.ivQr2), findViewById(R.id.ivQr3), findViewById(R.id.ivQr4)};
+        tgFastMode.check(R.id.btnFastRobust);
+        tgFastFps.check(R.id.btnFps60);
+        tgChannels.check(R.id.btnCh1);
+        tgFastMode.addOnButtonCheckedListener((group, checkedId, isChecked) -> {
+            if (isChecked) updateFastControls();
+        });
+        tgChannels.addOnButtonCheckedListener((group, checkedId, isChecked) -> {
+            if (isChecked) applyChannels();
+        });
+        updateFastControls();
         cbCompressed = findViewById(R.id.cbCompressed);
         cbBrotli = findViewById(R.id.cbBrotli);
         spEc = findViewById(R.id.spEc);
@@ -159,6 +181,7 @@ public class MainActivity extends AppCompatActivity
         tvRecvStatus = findViewById(R.id.tvRecvStatus);
         tvRecvStats = findViewById(R.id.tvRecvStats);
         tvRecvResult = findViewById(R.id.tvRecvResult);
+        spCodes = findViewById(R.id.spCodes);
         btnSavePayload = findViewById(R.id.btnSavePayload);
         btnSelfTest = findViewById(R.id.btnSelfTest);
 
@@ -310,7 +333,8 @@ public class MainActivity extends AppCompatActivity
 
     private void startReceive() {
         receiveActive = true;
-        receiveController.start(this, this, previewView, currentScheme(), 640);
+        int maxCodes = spCodes.getSelectedItemPosition() + 1;   // 1, 2 or 4
+        receiveController.start(this, this, previewView, currentScheme(), 640, maxCodes);
     }
 
     // =========================================================================
@@ -321,10 +345,56 @@ public class MainActivity extends AppCompatActivity
         return tgScheme.getCheckedButtonId() == R.id.btnSchemeCompat ? Scheme.COMPAT : Scheme.FAST;
     }
 
+    private boolean isFastMode() {
+        return tgFastMode.getCheckedButtonId() == R.id.btnFastFast;
+    }
+
+    private int fastFps() {
+        int id = tgFastFps.getCheckedButtonId();
+        if (id == R.id.btnFps15) return 15;
+        if (id == R.id.btnFps30) return 30;
+        return 60;
+    }
+
+    /**
+     * Fast-mode payload per code: Tiny ~150 B (v8), Medium ~800 B (v20),
+     * High ~2930 B (v40, the most EC-L allows). Mirrors the Flutter apps.
+     */
+    private int fastChunkLen() {
+        switch (spDensity.getSelectedItemPosition()) {
+            case 0: return 150;
+            case 1: return 800;
+            default: return 2930;
+        }
+    }
+
+    private int currentChannels() {
+        int id = tgChannels.getCheckedButtonId();
+        if (id == R.id.btnCh2) return 2;
+        if (id == R.id.btnCh4) return 4;
+        return 1;
+    }
+
+    private void updateFastControls() {
+        boolean fast = isFastMode();
+        spDensity.setEnabled(fast);
+        findViewById(R.id.btnFps15).setEnabled(fast);
+        findViewById(R.id.btnFps30).setEnabled(fast);
+        findViewById(R.id.btnFps60).setEnabled(fast);
+    }
+
+    /** Shows/hides the phase-shifted channel previews (1, 2 or 4 QR codes). */
+    private void applyChannels() {
+        int n = currentChannels();
+        for (int k = 1; k < 4; k++) {
+            channelViews[k].setVisibility(k < n ? View.VISIBLE : View.GONE);
+        }
+    }
+
     private EncodeConfig buildConfig() {
         EcLevel ec = ecFromSpinner();
         boolean compressed = cbCompressed.isChecked() && currentScheme() == Scheme.FAST;
-        return new EncodeConfig()
+        EncodeConfig c = new EncodeConfig()
                 .scheme(currentScheme())
                 .chunkLen(intOr(etChunkLen, EncodeConfig.UNSPECIFIED))
                 .redundancy(floatOr(etRedundancy, -1f))
@@ -339,6 +409,14 @@ public class MainActivity extends AppCompatActivity
                 .scale(intOr(etScale, EncodeConfig.UNSPECIFIED))
                 .quietZone(EncodeConfig.UNSPECIFIED)
                 .fps(intOr(etFps, EncodeConfig.UNSPECIFIED));
+        if (isFastMode()) {
+            // Fast mode: fast_qr backend, density-sized chunks, EC-L, 15/30/60 fps.
+            c.qrBackend(1)
+                    .chunkLen(fastChunkLen())
+                    .ecLevel(EcLevel.L)
+                    .fps(fastFps());
+        }
+        return c;
     }
 
     private EcLevel ecFromSpinner() {
@@ -367,10 +445,12 @@ public class MainActivity extends AppCompatActivity
             return;
         }
         EncodeConfig cfg = buildConfig();
-        int fps = intOr(etFps, -1);
+        int fps = isFastMode() ? fastFps() : intOr(etFps, -1);
+        int channels = currentChannels();
         setSendRunning(true, "encoding…");
-        Log.i(TAG, "send start: " + cfg + " fps=" + fps + " payload=" + payload.length + "B");
-        sendController.start(payload, cfg, fps);
+        Log.i(TAG, "send start: " + cfg + " fps=" + fps + " channels=" + channels
+                + " payload=" + payload.length + "B");
+        sendController.start(payload, cfg, fps, channels);
     }
 
     private void setSendRunning(boolean running, String status) {
@@ -442,10 +522,13 @@ public class MainActivity extends AppCompatActivity
     }
 
     @Override
-    public void onFrame(int index, int frameCount, Bitmap bitmap, int pngBytes) {
-        ivQr.setImageBitmap(bitmap);
+    public void onFrame(int index, int frameCount, Bitmap[] bitmaps, int pngBytes) {
+        for (int k = 0; k < bitmaps.length; k++) {
+            channelViews[k].setImageBitmap(bitmaps[k]);
+        }
         pbSend.setProgress(index + 1);
-        tvSendStatus.setText(String.format(Locale.US, "frame %d/%d · PNG %d B", index + 1, frameCount, pngBytes));
+        tvSendStatus.setText(String.format(Locale.US, "frame %d/%d · %d ch · PNG %d B",
+                index + 1, frameCount, bitmaps.length, pngBytes));
     }
 
     @Override

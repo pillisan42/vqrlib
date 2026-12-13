@@ -35,12 +35,21 @@ fi
 if [ "$HOST_ONLY" -eq 0 ]; then
   # Locate the NDK and (re)generate the machine-specific cargo config from
   # config.toml.example (no machine-specific paths are stored in the repo).
+  # Prefer numeric-versioned NDK dirs (newest first): legacy "android-ndk-rNN"
+  # names sort ahead of digits with sort -V, and r23c cannot link fast_qr's
+  # cdylib on Windows.
+  pick_ndk() {
+    local d
+    d="$(ls -1d "$@" 2>/dev/null | grep -E '/[0-9]' | sort -V | tail -1)"
+    [ -n "$d" ] || d="$(ls -1d "$@" 2>/dev/null | sort -V | tail -1)"
+    echo "$d"
+  }
   NDK="${ANDROID_NDK_HOME:-}"
   if [ -z "$NDK" ] && [ -n "${ANDROID_HOME:-}" ]; then
-    NDK="$(ls -1d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -1)"
+    NDK="$(pick_ndk "$ANDROID_HOME"/ndk/*)"
   fi
   if [ -z "$NDK" ]; then
-    NDK="$(ls -1d "$HOME"/Android/Sdk/ndk/* /opt/android-ndk* 2>/dev/null | sort -V | tail -1)"
+    NDK="$(pick_ndk "$HOME"/Android/Sdk/ndk/* /opt/android-ndk*)"
   fi
   if [ -z "$NDK" ]; then
     echo "error: Android NDK not found. Set ANDROID_NDK_HOME (or ANDROID_HOME)." >&2

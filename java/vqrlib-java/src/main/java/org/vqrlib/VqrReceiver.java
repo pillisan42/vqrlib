@@ -25,6 +25,14 @@ public final class VqrReceiver implements AutoCloseable {
         return PushResult.fromCode(nativePushGray(handle, w, h, pixels));
     }
 
+    /**
+     * Feeds a grayscale frame, ingesting up to {@code maxCodes} QR codes found
+     * in it (multi-channel reception: several codes side by side).
+     */
+    public PushResult pushGrayMulti(int w, int h, byte[] pixels, int maxCodes) {
+        return PushResult.fromCode(nativePushGrayMulti(handle, w, h, pixels, maxCodes));
+    }
+
     /** Feeds an RGBA frame. */
     public PushResult pushRgba(int w, int h, byte[] pixels) {
         return PushResult.fromCode(nativePushRgba(handle, w, h, pixels));
@@ -92,6 +100,7 @@ public final class VqrReceiver implements AutoCloseable {
     private native void     nativeFree(long h);
     private native int      nativePushWire(long h, byte[] frame);
     private native int      nativePushGray(long h, int w, int h2, byte[] pixels);
+    private native int      nativePushGrayMulti(long h, int w, int h2, byte[] pixels, int maxCodes);
     private native int      nativePushRgba(long h, int w, int h2, byte[] pixels);
     private native int      nativePushPng(long h, byte[] png);
     private native boolean  nativeIsComplete(long h);

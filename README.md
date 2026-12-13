@@ -11,6 +11,9 @@ Built on the [`divan/txqr`](https://github.com/divan/txqr) protocol via the pure
 [`txqr`](https://docs.rs/txqr) crate, with **Java JNI** and **Dart FFI** bindings and
 four demo apps.
 
+Another project that helps was [`fast_qr`](https://github.com/erwanvivien/fast_qr) 
+and [`raptorqr`](https://github.com/infrost/RaptorQR) that motivated me to make fast mode (not as fast as raptorqr because I don’t have nice smartphone).
+
 Objective is to have a full example repository with code that works on Java 17+, Flutter, Windows, Linux and Android
 
 Note: This whole codebase has been generated thanks to IA with agentic tool using Qwen 3.8 27B and Qwen4-35-A3B

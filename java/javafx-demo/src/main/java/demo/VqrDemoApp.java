@@ -210,7 +210,15 @@ public final class VqrDemoApp extends Application {
         private final TextField scaleField = new TextField("0");      // 0 = default
         private final CheckBox brotliCheck = new CheckBox("Compress (brotli)");
 
-        private final ImageView qrView = new ImageView();
+        // ---- fast-mode controls (Robust/Fast, density, fast fps, channels) ----
+        private final ComboBox<String> modeBox = new ComboBox<>();
+        private final ComboBox<String> densityBox = new ComboBox<>();
+        private final ComboBox<Integer> fastFpsBox = new ComboBox<>();
+        private final ComboBox<Integer> channelsBox = new ComboBox<>();
+
+        private final ImageView qrView = new ImageView();      // channel 0 view
+        private final ImageView[] channelViews = new ImageView[4];
+        private GridPane channelGrid;
         final Label frameLabel = new Label("frame - / -");
         final Label infoLabel = new Label("");
         private final Button startBtn = new Button("Start");
@@ -269,6 +277,18 @@ public final class VqrDemoApp extends Application {
         void build() {
             schemeBox.getItems().setAll(Scheme.values());
             schemeBox.getSelectionModel().select(Scheme.FAST);
+            modeBox.getItems().setAll("Robust", "Fast (fast_qr)");
+            modeBox.getSelectionModel().select("Robust");
+            densityBox.getItems().setAll("Tiny", "Medium", "High");
+            densityBox.getSelectionModel().select("High");
+            fastFpsBox.getItems().setAll(15, 30, 60);
+            fastFpsBox.getSelectionModel().select(60);
+            channelsBox.getItems().setAll(1, 2, 4);
+            channelsBox.getSelectionModel().select(1);
+            // Density / fast-fps / channels only apply in Fast mode.
+            modeBox.valueProperty().addListener((o, a, b) -> updateFastControls());
+            channelsBox.valueProperty().addListener((o, a, b) -> applyChannels());
+            updateFastControls();
             ecBox.getItems().addAll(EcLevel.L, EcLevel.M, EcLevel.Q, EcLevel.H);
             ecBox.setEditable(true); // allow "default" via empty text
             // Empty editor text == null EC level == library default (see currentConfig);
@@ -352,8 +372,12 @@ public final class VqrDemoApp extends Application {
             grid.add(UiKit.field("Chunk len (0 = default)", chunkLenField), 0, 1);
             grid.add(UiKit.field("Redundancy (-1 = default)", redundancyField), 1, 1);
             grid.add(UiKit.field("Scale (0 = default)", scaleField), 2, 1);
+            grid.add(UiKit.field("Mode", modeBox), 0, 2);
+            grid.add(UiKit.field("Density (fast)", densityBox), 1, 2);
+            grid.add(UiKit.field("FPS (fast)", fastFpsBox), 2, 2);
+            grid.add(UiKit.field("QR channels", channelsBox), 0, 3);
             brotliCheck.getStyleClass().add("hint");
-            grid.add(brotliCheck, 0, 2, 3, 1);
+            grid.add(brotliCheck, 1, 3, 2, 1);
 
             Card optionsCard = UiKit.card("Encoding options",
                     "snapshotted on the FX thread when Start is pressed", grid);
@@ -366,7 +390,17 @@ public final class VqrDemoApp extends Application {
             // ---- preview -------------------------------------------------
             qrView.setPreserveRatio(true);
             qrView.setFitWidth(520);
-            StackPane imgBox = new StackPane(qrView);
+            channelViews[0] = qrView;
+            for (int k = 1; k < 4; k++) {
+                channelViews[k] = new ImageView();
+                channelViews[k].setPreserveRatio(true);
+            }
+            channelGrid = new GridPane();
+            channelGrid.setHgap(10);
+            channelGrid.setVgap(10);
+            channelGrid.setAlignment(Pos.CENTER);
+            applyChannels();
+            StackPane imgBox = new StackPane(channelGrid);
             imgBox.getStyleClass().add("qr-stage");   // hard white: QR quiet zone
             imgBox.setMinHeight(400);
 
@@ -433,7 +467,9 @@ public final class VqrDemoApp extends Application {
 
             // Snapshot every control here, on the FX thread; the Task must not touch nodes.
             final EncodeConfig cfg = currentConfig();
-            final int fps = Math.max(1, parseInt(fpsField.getText(), 24));
+            final int fps = isFastMode()
+                    ? fastFpsBox.getValue()
+                    : Math.max(1, parseInt(fpsField.getText(), 24));
             final int mySession = ++playbackSession;
 
             startBtn.setDisable(true);
@@ -479,7 +515,7 @@ public final class VqrDemoApp extends Application {
                 sender = loop.sender();
                 frames = loop.frames();
                 frameIndex = 0;
-                qrView.setImage(frames[0]);
+                applyChannels();
                 frameLabel.setText(String.format("frame 1 / %d", frames.length));
                 infoLabel.setText(String.format(
                         "payload %d B → wire %d B · %d frames · loop %.2f s @ %d fps%n" +
@@ -517,7 +553,7 @@ public final class VqrDemoApp extends Application {
             timeline = new Timeline(new KeyFrame(Duration.millis(1000.0 / fps), e -> {
                 if (frames == null || frames.length == 0) return;
                 frameIndex = (frameIndex + 1) % frames.length;
-                qrView.setImage(frames[frameIndex]);
+                showFrame(frameIndex);
                 frameLabel.setText(String.format("frame %d / %d", frameIndex + 1, frames.length));
             }));
             timeline.setCycleCount(Timeline.INDEFINITE);
@@ -585,7 +621,7 @@ public final class VqrDemoApp extends Application {
         }
 
         private EncodeConfig currentConfig() {
-            return new EncodeConfig()
+            EncodeConfig c = new EncodeConfig()
                     .scheme(schemeBox.getValue())
                     .chunkLen(parseInt(chunkLenField.getText(), 0))
                     .redundancy(parseFloat(redundancyField.getText(), -1f))
@@ -596,6 +632,65 @@ public final class VqrDemoApp extends Application {
                     // When a file is loaded, its name travels in the transfer so
                     // the receiver can propose the original name when saving.
                     .filename(fileName);
+            if (isFastMode()) {
+                // Fast mode: fast_qr backend, density-sized chunks, EC-L,
+                // user-selected 15/30/60 fps. Mirrors the Flutter apps.
+                c.qrBackend(1)
+                        .chunkLen(fastChunkLen())
+                        .ecLevel(EcLevel.L)
+                        .fps(fastFpsBox.getValue());
+            }
+            return c;
+        }
+
+        private boolean isFastMode() {
+            return "Fast (fast_qr)".equals(modeBox.getValue());
+        }
+
+        /** Fast-mode payload per code: Tiny ~150 B (v8), Medium ~800 B (v20),
+         *  High ~2930 B (v40, the maximum that fits EC-L). */
+        private int fastChunkLen() {
+            switch (densityBox.getValue() == null ? "High" : densityBox.getValue()) {
+                case "Tiny": return 150;
+                case "Medium": return 800;
+                default: return 2930;
+            }
+        }
+
+        private void updateFastControls() {
+            boolean fast = isFastMode();
+            densityBox.setDisable(!fast);
+            fastFpsBox.setDisable(!fast);
+        }
+
+        /**
+         * (Re)lays out the QR preview for the selected channel count and shows
+         * the current frame. Channels are phase-shifted copies of the same loop
+         * (channel k starts at frame k·N/channels), like the Flutter apps.
+         */
+        private void applyChannels() {
+            int n = channelsBox.getValue() == null ? 1 : channelsBox.getValue();
+            channelGrid.getColumnConstraints().clear();
+            channelGrid.getRowConstraints().clear();
+            channelGrid.getChildren().clear();
+            int cols = n >= 4 ? 2 : n;
+            double fit = n >= 4 ? 230 : (n == 2 ? 250 : 460);
+            for (int k = 0; k < n; k++) {
+                ImageView v = channelViews[k];
+                v.setFitWidth(fit);
+                channelGrid.add(v, k % cols, k / cols);
+            }
+            showFrame(frameIndex);
+        }
+
+        /** Shows frame {@code idx} on every visible channel, phase-shifted. */
+        private void showFrame(int idx) {
+            if (frames == null || frames.length == 0) return;
+            int n = channelsBox.getValue() == null ? 1 : channelsBox.getValue();
+            int len = frames.length;
+            for (int k = 0; k < n; k++) {
+                channelViews[k].setImage(frames[(idx + k * len / n) % len]);
+            }
         }
 
         void shutdown() { stopPlayback(); }
@@ -616,6 +711,8 @@ public final class VqrDemoApp extends Application {
         final ComboBox<CaptureKind> sourceBox = new ComboBox<>();
         private final ComboBox<String> cameraBox = new ComboBox<>();
         final ComboBox<Integer> monitorBox = new ComboBox<>();
+        /** Codes ingested per camera frame (multi-channel reception). */
+        private final ComboBox<Integer> codesBox = new ComboBox<>();
         final TextField fileField = new TextField();
         private final Button chooseFileBtn = new Button("Choose .gif…");
 
@@ -671,6 +768,8 @@ public final class VqrDemoApp extends Application {
             cameraBox.setPromptText("no camera selected");
             monitorBox.getItems().addAll(0); // filled in populatePickers()
             monitorBox.getSelectionModel().select(0);
+            codesBox.getItems().setAll(1, 2, 4);
+            codesBox.getSelectionModel().select(1);
             fileField.setPromptText("C:\\path\\to\\transfer.gif");
             fileField.getStyleClass().add("mono");
 
@@ -698,6 +797,7 @@ public final class VqrDemoApp extends Application {
             fileRow.setAlignment(Pos.CENTER_LEFT);
             HBox.setHgrow(fileField, Priority.ALWAYS);
             srcGrid.add(UiKit.field("Capture file", fileRow), 0, 1, 3, 1);
+            srcGrid.add(UiKit.field("Codes per frame", codesBox), 0, 2, 3, 1);
 
             Card sourceCard = UiKit.card("Capture source",
                     "frames are pulled from here on the capture thread", srcGrid);
@@ -896,7 +996,8 @@ public final class VqrDemoApp extends Application {
             statusLabel.setText("polling: " + cap.description());
             worker = Executors.newSingleThreadExecutor(r -> new Thread(r, "vqr-receive"));
             final long pollMs = kind == CaptureKind.CLIPBOARD ? 250 : (kind == CaptureKind.FILE ? 100 : 33);
-            worker.submit(() -> pollLoop(cap, rx, pollMs, stop));
+            final int maxCodes = codesBox.getValue() == null ? 1 : codesBox.getValue();
+            worker.submit(() -> pollLoop(cap, rx, pollMs, stop, maxCodes));
         }
 
         /**
@@ -909,7 +1010,7 @@ public final class VqrDemoApp extends Application {
          * thread that used them, and it can only free them after this loop has
          * returned (FIFO ordering on a single-thread executor).</p>
          */
-        private void pollLoop(VqrCapture cap, VqrReceiver rx, long pollMs, AtomicBoolean stop) {
+        private void pollLoop(VqrCapture cap, VqrReceiver rx, long pollMs, AtomicBoolean stop, int maxCodes) {
             while (!stop.get()) {
                 GrayFrame frame;
                 try {
@@ -928,7 +1029,9 @@ public final class VqrDemoApp extends Application {
 
                 PushResult r;
                 try {
-                    r = rx.pushGray(frame.width(), frame.height(), frame.pixels());
+                    r = maxCodes > 1
+                            ? rx.pushGrayMulti(frame.width(), frame.height(), frame.pixels(), maxCodes)
+                            : rx.pushGray(frame.width(), frame.height(), frame.pixels());
                 } catch (VqrException ex) {    // e.g. transient decode hiccup
                     // L-14: this frame never got evaluated, so it is NOT counted
                     // as scanned — it is counted as a decode error instead.

@@ -39,6 +39,11 @@ class ReceivePage extends StatefulWidget {
 class _ReceivePageState extends State<ReceivePage> with WidgetsBindingObserver {
   Scheme _scheme = Scheme.fast;
 
+  /// QR codes to ingest per camera frame (1, 2 or 4). Multi-channel senders
+  /// flash the same phase-shifted animation on several codes; ingesting all
+  /// readable ones speeds the transfer up (fountain decoding is order-agnostic).
+  int _maxCodes = 1;
+
   /// All decoding happens on this worker isolate; the `VqrReceiver` handle
   /// lives there and never in the widget.
   final ReceiveWorker _worker = ReceiveWorker();
@@ -284,7 +289,7 @@ class _ReceivePageState extends State<ReceivePage> with WidgetsBindingObserver {
   Future<void> _ensureSession() async {
     await _worker.ensureStarted();
     if (!_sessionActive) {
-      _worker.start(scheme: _scheme);
+      _worker.start(scheme: _scheme, maxCodes: _maxCodes);
     } else {
       _worker.reset();
     }
@@ -378,6 +383,7 @@ class _ReceivePageState extends State<ReceivePage> with WidgetsBindingObserver {
         formatGroup: image.format.group.name,
         rowStride: plane.bytesPerRow,
         pixelStride: plane.bytesPerPixel ?? 1,
+        maxCodes: _maxCodes,
       );
     } on Object catch (e) {
       // H-3: an exception escaping here would surface as an uncaught async
@@ -529,6 +535,34 @@ class _ReceivePageState extends State<ReceivePage> with WidgetsBindingObserver {
               onPressed: _loadGifFile,
               icon: const Icon(Icons.gif_box_outlined),
               label: const Text('Load GIF file'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            const Text('QR codes per frame:'),
+            const SizedBox(width: 12),
+            SegmentedButton<int>(
+              segments: const [
+                ButtonSegment(value: 1, label: Text('1')),
+                ButtonSegment(value: 2, label: Text('2')),
+                ButtonSegment(value: 4, label: Text('4')),
+              ],
+              selected: {_maxCodes},
+              showSelectedIcon: false,
+              // Live-updatable: the count rides along with every pushed frame.
+              onSelectionChanged: (s) => setState(() => _maxCodes = s.first),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                _maxCodes > 1
+                    ? 'Ingesting up to $_maxCodes codes per frame — match the '
+                        'sender\'s channel count.'
+                    : 'Single-code decoding.',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
             ),
           ],
         ),

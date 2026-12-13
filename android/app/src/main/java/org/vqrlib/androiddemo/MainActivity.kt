@@ -13,6 +13,7 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageView
+import android.widget.Spinner
 import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.camera.core.CameraSelector
@@ -51,7 +52,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnSendStart: Button
     private lateinit var btnSendStop: Button
     private lateinit var ivQr: ImageView
+    private lateinit var spMode: Spinner
+    private lateinit var spDensity: Spinner
+    private lateinit var spFastFps: Spinner
+    private lateinit var spChannels: Spinner
+    private lateinit var spCodes: Spinner
+    private lateinit var channelViews: List<ImageView>
     private lateinit var tvSendStatus: TextView
+    /** Number of phase-shifted QR channels displayed (1, 2 or 4). */
+    private var channels = 1
 
     private val handler = Handler(Looper.getMainLooper())
     @Volatile private var sender: VqrSender? = null
@@ -72,6 +81,8 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var receiver: VqrReceiver? = null
     @Volatile private var receiveCompleted = false
     @Volatile private var cameraBound = false
+    /** Codes ingested per camera frame, snapshotted on the UI thread. */
+    @Volatile private var receiveCodes = 1
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -88,6 +99,26 @@ class MainActivity : AppCompatActivity() {
         btnSendStart = findViewById(R.id.btnSendStart)
         btnSendStop = findViewById(R.id.btnSendStop)
         ivQr = findViewById(R.id.ivQr)
+        spMode = findViewById(R.id.spMode)
+        spDensity = findViewById(R.id.spDensity)
+        spFastFps = findViewById(R.id.spFastFps)
+        spChannels = findViewById(R.id.spChannels)
+        spCodes = findViewById(R.id.spCodes)
+        channelViews = listOf(ivQr, findViewById(R.id.ivQr2),
+                findViewById(R.id.ivQr3), findViewById(R.id.ivQr4))
+        spChannels.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                applyChannels()
+            }
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+        }
+        spMode.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                updateFastControls()
+            }
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+        }
+        updateFastControls()
         tvSendStatus = findViewById(R.id.tvSendStatus)
 
         pvPreview = findViewById(R.id.pvPreview)
@@ -135,6 +166,24 @@ class MainActivity : AppCompatActivity() {
     // Send mode
     // =========================================================================
 
+    private fun isFastMode() = spMode.selectedItemPosition == 1
+
+    /** Fast-mode payload per code: Tiny ~150 B (v8), Medium ~800 B (v20), High ~2930 B (v40/EC-L max). */
+    private fun fastChunkLen() = intArrayOf(150, 800, 2930)[spDensity.selectedItemPosition.coerceIn(0, 2)]
+
+    private fun updateFastControls() {
+        val fast = isFastMode()
+        spDensity.isEnabled = fast
+        spFastFps.isEnabled = fast
+    }
+
+    private fun applyChannels() {
+        channels = (spChannels.selectedItem as? String)?.toIntOrNull() ?: 1
+        for (k in 1 until 4) {
+            channelViews[k].visibility = if (k < channels) View.VISIBLE else View.GONE
+        }
+    }
+
     private fun startSending() {
         if (sending) return
         val payload = etPayload.text.toString().toByteArray(Charsets.UTF_8)
@@ -142,16 +191,24 @@ class MainActivity : AppCompatActivity() {
             tvSendStatus.text = "payload is empty"
             return
         }
-        val fps = etFps.text.toString().toIntOrNull() ?: -1
+        val fast = isFastMode()
+        val fps = if (fast)
+            (spFastFps.selectedItem as? String)?.toIntOrNull() ?: 60
+        else
+            etFps.text.toString().toIntOrNull() ?: -1
         fpsMillis = if (fps > 0) 1000L / fps else 100L
+        applyChannels()
 
         try {
             // ONE sender handle for the whole loop, reused frame after frame.
             // No file is involved in this demo, so no filename is suggested;
             // the brotli checkbox opts into the compression envelope.
-            val s = VqrSender(payload, /*scheme*/ 0, /*chunkLen*/ -1, /*redundancy*/ -1f,
+            // Fast mode: fast_qr backend (1), density-sized chunks, EC-L (0).
+            val s = VqrSender(payload, /*scheme*/ 0,
+                    /*chunkLen*/ if (fast) fastChunkLen() else -1, /*redundancy*/ -1f,
                     /*compressed*/ true, /*brotli*/ cbBrotli.isChecked, /*filename*/ null,
-                    /*ecLevel*/ -1, /*scale*/ -1, /*quietZone*/ -1, /*fps*/ fps)
+                    /*ecLevel*/ if (fast) 0 else -1, /*scale*/ -1, /*quietZone*/ -1, /*fps*/ fps,
+                    /*qrBackend*/ if (fast) 1 else -1)
             sender = s
             frameCount = s.frameCount()
             frameIndex = 0
@@ -179,14 +236,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * Renders the current frame on every visible channel. Channels are
+     * phase-shifted copies of the same loop (channel k starts at frame
+     * k·frameCount/channels) so one camera capture ingests N chunks —
+     * same semantics as the Flutter apps.
+     */
     private fun showFrame() {
         val s = sender ?: return
         try {
-            val png = s.renderPng(frameIndex)
-            val bmp = BitmapFactory.decodeByteArray(png, 0, png.size)
-                ?: throw VqrException("could not decode rendered PNG frame $frameIndex")
-            ivQr.setImageBitmap(bmp)
-            tvSendStatus.text = "frame ${frameIndex + 1}/$frameCount"
+            val n = channels.coerceIn(1, 4)
+            for (k in 0 until n) {
+                val idx = (frameIndex + k * frameCount / n) % frameCount
+                val png = s.renderPng(idx)
+                val bmp = BitmapFactory.decodeByteArray(png, 0, png.size)
+                    ?: throw VqrException("could not decode rendered PNG frame $idx")
+                channelViews[k].setImageBitmap(bmp)
+            }
+            tvSendStatus.text = "frame ${frameIndex + 1}/$frameCount · $n ch"
             frameIndex = (frameIndex + 1) % frameCount
         } catch (e: Throwable) {
             Log.e(tag, "frame render failed", e)
@@ -231,6 +298,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startCamera() {
+        receiveCodes = (spCodes.selectedItem as? String)?.toIntOrNull() ?: 1
         if (cameraBound || receiver == null) {
             // Lazy-create the receiver on first camera start.
             if (receiver == null) {
@@ -307,7 +375,11 @@ class MainActivity : AppCompatActivity() {
 
             if (receiveCompleted) return
             val rx = receiver ?: return
-            val rc = rx.pushGray(width, height, out)
+            val maxCodes = receiveCodes
+            val rc = if (maxCodes > 1)
+                rx.pushGrayMulti(width, height, out, maxCodes)
+            else
+                rx.pushGray(width, height, out)
             when (rc) {
                 VqrReceiver.RESULT_COMPLETE -> {
                     receiveCompleted = true

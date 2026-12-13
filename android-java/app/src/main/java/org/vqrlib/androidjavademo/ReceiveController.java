@@ -98,6 +98,8 @@ final class ReceiveController {
     private ExecutorService frameExecutor;
     /** Confined to {@link #frameExecutor}. Never touched from the main thread. */
     private VqrReceiver receiver;
+    /** QR codes ingested per camera frame (multi-channel reception); set by start(). */
+    private volatile int maxCodes = 1;
     private volatile boolean completed = false;
     private final Stats stats = new Stats();
 
@@ -122,8 +124,10 @@ final class ReceiveController {
      * @param analysisWidth target analysis width in px (height derived 4:3)
      */
     void start(final Context context, final LifecycleOwner lifecycleOwner,
-              final PreviewView previewView, final Scheme scheme, final int analysisWidth) {
+              final PreviewView previewView, final Scheme scheme, final int analysisWidth,
+              final int maxCodes) {
         stop();
+        this.maxCodes = Math.max(1, maxCodes);
 
         final ExecutorService ex = Executors.newSingleThreadExecutor(new ThreadFactory() {
             @Override
@@ -312,7 +316,9 @@ final class ReceiveController {
                 return;
             }
 
-            PushResult result = receiver.pushGray(width, height, gray);
+            PushResult result = maxCodes > 1
+                    ? receiver.pushGrayMulti(width, height, gray, maxCodes)
+                    : receiver.pushGray(width, height, gray);
             switch (result) {
                 case COMPLETE: {
                     completed = true;

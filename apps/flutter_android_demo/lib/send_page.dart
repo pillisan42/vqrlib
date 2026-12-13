@@ -30,6 +30,28 @@ class _SendPageState extends State<SendPage> {
   double _redundancy = 0.5;
   int _fps = 12;
 
+  /// Fast mode: `fast_qr` encoder (~12-16x faster), 60 fps, density-selected
+  /// QR size. Robust mode keeps the manual chunk/fps controls below.
+  bool _fastMode = false;
+
+  /// Fast-mode QR density: payload bytes per frame (QR version follows).
+  /// Tiny = small, easy-to-scan codes; High = the biggest QR the spec allows
+  /// (v40/EC-L, ~2.9 KB per frame — the most data in one code).
+  static const List<int> _fastDensityChunks = [150, 800, 2930];
+  static const List<String> _fastDensityLabels = ['Tiny', 'Medium', 'High'];
+  int _fastDensity = 2; // High
+
+  /// Fast-mode animation rate (display timer and EncodeConfig.fps).
+  int _fastFps = 60;
+
+  /// Number of phase-shifted QR channels displayed at once (1, 2 or 4).
+  /// Channel k shows frame (i + k·frameCount/N) mod frameCount; a receiver
+  /// scanning any single channel still gets the complete file.
+  int _channels = 1;
+
+  /// Effective animation rate: fast mode uses the 15/30/60 selector.
+  int get _effFps => _fastMode ? _fastFps : _fps;
+
   /// Brotli envelope compression toggle (the "Compress" button below).
   bool _brotli = false;
   /// Name of the attached file, encoded into the transfer so the receiver can
@@ -161,7 +183,7 @@ class _SendPageState extends State<SendPage> {
 
   void _startTimer() {
     _timer?.cancel();
-    final periodMs = (1000 ~/ _fps).clamp(20, 1000);
+    final periodMs = (1000 / _effFps).clamp(10, 1000).round();
     _timer = Timer.periodic(Duration(milliseconds: periodMs), (_) {
       if (!mounted || _pngs.isEmpty) return;
       setState(() => _frame = (_frame + 1) % _pngs.length);
@@ -195,14 +217,26 @@ class _SendPageState extends State<SendPage> {
       // stays responsive and only blits the frames as they arrive.
       _worker.start(
         payload: payload,
-        config: EncodeConfig(
-          scheme: _scheme,
-          chunkLen: _chunkLen,
-          redundancy: _redundancy,
-          fps: _fps,
-          brotli: _brotli,
-          filename: _fileName,
-        ),
+        config: _fastMode
+            ? EncodeConfig(
+                scheme: _scheme,
+                // Density-selected chunk size; fast_qr backend; 60 fps.
+                chunkLen: _fastDensityChunks[_fastDensity],
+                redundancy: _redundancy,
+                fps: _fastFps,
+                brotli: _brotli,
+                filename: _fileName,
+                qrBackend: QrBackend.fast,
+                ecLevel: EcLevel.low,
+              )
+            : EncodeConfig(
+                scheme: _scheme,
+                chunkLen: _chunkLen,
+                redundancy: _redundancy,
+                fps: _fps,
+                brotli: _brotli,
+                filename: _fileName,
+              ),
       );
     } on Object catch (e) {
       if (mounted) {
@@ -212,6 +246,38 @@ class _SendPageState extends State<SendPage> {
         });
       }
     }
+  }
+
+  /// The phase-shifted QR for channel [c]: same frame loop, starting at
+  /// frame `c · frameCount / _channels`.
+  Widget _qrAt(int c) {
+    final n = _pngs.length;
+    final idx = (_frame + (n * c) ~/ _channels) % n;
+    return Image.memory(_pngs[idx], fit: BoxFit.contain);
+  }
+
+  /// 1, 2 or 4 phase-shifted channels side by side. The multi-channel grids
+  /// need a bounded height (they live in a ListView card), hence the fixed
+  /// 320 px box with Expanded rows/columns inside.
+  Widget _channelGrid() {
+    if (_channels == 1) return _qrAt(0);
+    Row pair(int a, int b) => Row(
+          children: [
+            Expanded(child: _qrAt(a)),
+            const SizedBox(width: 8),
+            Expanded(child: _qrAt(b)),
+          ],
+        );
+    final Widget grid = _channels == 2
+        ? pair(0, 1)
+        : Column(
+            children: [
+              Expanded(child: pair(0, 1)),
+              const SizedBox(height: 8),
+              Expanded(child: pair(2, 3)),
+            ],
+          );
+    return SizedBox(height: 320, child: grid);
   }
 
   /// User-initiated stop (the Stop button). [dispose] does the same cleanup
@@ -291,7 +357,56 @@ class _SendPageState extends State<SendPage> {
         Wrap(
           spacing: 12,
           runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
+            SegmentedButton<bool>(
+              segments: const [
+                ButtonSegment(value: false, label: Text('Robust')),
+                ButtonSegment(value: true, label: Text('Fast')),
+              ],
+              selected: {_fastMode},
+              showSelectedIcon: false,
+              onSelectionChanged: _running || _preRendering
+                  ? null
+                  : (s) => setState(() => _fastMode = s.first),
+            ),
+            if (_fastMode) ...[
+              SegmentedButton<int>(
+                segments: [
+                  for (var i = 0; i < _fastDensityLabels.length; i++)
+                    ButtonSegment(value: i, label: Text(_fastDensityLabels[i])),
+                ],
+                selected: {_fastDensity},
+                showSelectedIcon: false,
+                onSelectionChanged: _running || _preRendering
+                    ? null
+                    : (s) => setState(() => _fastDensity = s.first),
+              ),
+              SegmentedButton<int>(
+                segments: const [
+                  ButtonSegment(value: 15, label: Text('15 fps')),
+                  ButtonSegment(value: 30, label: Text('30 fps')),
+                  ButtonSegment(value: 60, label: Text('60 fps')),
+                ],
+                selected: {_fastFps},
+                showSelectedIcon: false,
+                onSelectionChanged: _running || _preRendering
+                    ? null
+                    : (s) => setState(() => _fastFps = s.first),
+              ),
+            ],
+            SegmentedButton<int>(
+              segments: const [
+                ButtonSegment(value: 1, label: Text('1 QR')),
+                ButtonSegment(value: 2, label: Text('2 QR')),
+                ButtonSegment(value: 4, label: Text('4 QR')),
+              ],
+              selected: {_channels},
+              showSelectedIcon: false,
+              onSelectionChanged: _running || _preRendering
+                  ? null
+                  : (s) => setState(() => _channels = s.first),
+            ),
             DropdownButtonFormField<Scheme>(
               initialValue: _scheme,
               decoration: const InputDecoration(labelText: 'Scheme'),
@@ -307,15 +422,33 @@ class _SendPageState extends State<SendPage> {
               width: 120,
               child: TextFormField(
                 initialValue: '$_chunkLen',
-                enabled: !_running && !_preRendering,
+                enabled: !_running && !_preRendering && !_fastMode,
                 keyboardType: TextInputType.number,
-                decoration: const InputDecoration(labelText: 'Chunk len'),
+                decoration: InputDecoration(
+                  labelText: 'Chunk len',
+                  helperText: _fastMode
+                      ? 'fast mode: density selector above'
+                      : null,
+                ),
                 onFieldSubmitted: (s) =>
                     setState(() => _chunkLen = int.tryParse(s.trim()) ?? 100),
               ),
             ),
           ],
         ),
+        if (_fastMode)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              [
+                'Tiny: ~150 B/code (v8) — scans from afar',
+                'Medium: ~800 B/code (v20) — balanced',
+                'High: ~2.9 KB/code (v40) — most data per code, '
+                    'needs a sharp camera',
+              ][_fastDensity],
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
         Slider(
           value: _redundancy,
           min: 0.0,
@@ -329,8 +462,10 @@ class _SendPageState extends State<SendPage> {
           min: 2,
           max: 30,
           divisions: 28,
-          label: '$_fps fps',
-          onChanged: _running || _preRendering ? null : (v) => setState(() => _fps = v.round()),
+          label: _fastMode ? '$_fastFps fps (fast mode)' : '$_fps fps',
+          onChanged: _running || _preRendering || _fastMode
+              ? null
+              : (v) => setState(() => _fps = v.round()),
         ),
         const SizedBox(height: 4),
         Row(
@@ -393,7 +528,7 @@ class _SendPageState extends State<SendPage> {
                   const SizedBox(height: 4),
                   Text(
                     'loop ${(_loopMs / 1000).toStringAsFixed(2)} s · '
-                    '$_fps fps · payload $_payloadLen B → wire '
+                    '$_effFps fps · payload $_payloadLen B → wire '
                     '$_wireLen B',
                     style: Theme.of(context).textTheme.bodySmall,
                     textAlign: TextAlign.center,
@@ -401,8 +536,10 @@ class _SendPageState extends State<SendPage> {
                   const SizedBox(height: 12),
                   Center(
                     child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 360),
-                      child: Image.memory(_pngs[_frame], fit: BoxFit.contain),
+                      constraints: BoxConstraints(
+                        maxWidth: _channels == 1 ? 360.0 : 720.0,
+                      ),
+                      child: _channelGrid(),
                     ),
                   ),
                 ],

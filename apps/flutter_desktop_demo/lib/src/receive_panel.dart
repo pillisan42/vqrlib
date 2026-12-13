@@ -47,6 +47,10 @@ class _ReceivePanelState extends State<ReceivePanel> {
   Scheme _scheme = Scheme.fast;
   double _pollMs = 80;
 
+  /// QR codes to ingest per captured frame (1, 2 or 4) — multi-channel
+  /// senders flash the same loop on several codes; ingest them all.
+  int _maxCodes = 1;
+
   List<String> _cameras = const [];
   int _cameraIndex = 0;
   int _monitor = 0;
@@ -257,6 +261,7 @@ class _ReceivePanelState extends State<ReceivePanel> {
       schemeCode: _scheme.code,
       pollMs: _pollMs.round(),
       libPath: widget.libPath,
+      maxCodes: _maxCodes,
     );
   }
 
@@ -382,6 +387,25 @@ class _ReceivePanelState extends State<ReceivePanel> {
                         onSelectionChanged: _running
                             ? null
                             : (s) => setState(() => _scheme = s.first),
+                      ),
+                    ),
+                  ),
+                  _labelled(
+                    'QR codes per frame',
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: SegmentedButton<int>(
+                        segments: const [
+                          ButtonSegment(value: 1, label: Text('1')),
+                          ButtonSegment(value: 2, label: Text('2')),
+                          ButtonSegment(value: 4, label: Text('4')),
+                        ],
+                        selected: {_maxCodes},
+                        showSelectedIcon: false,
+                        onSelectionChanged: _running
+                            ? null
+                            : (s) => setState(() => _maxCodes = s.first),
                       ),
                     ),
                   ),

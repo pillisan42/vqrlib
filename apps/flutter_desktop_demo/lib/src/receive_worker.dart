@@ -92,12 +92,16 @@ class ReceiveWorker {
     p.send(msg);
   }
 
+  /// [maxCodes] is how many QR codes to ingest from every captured frame
+  /// (multi-channel senders flash the same loop on 2/4 codes; fountain
+  /// decoding is order-agnostic).
   void start({
     required int kindCode,
     String? arg,
     required int schemeCode,
     required int pollMs,
     required String? libPath,
+    int maxCodes = 1,
   }) => _send({
     'cmd': RecvCmd.start,
     'kind': kindCode,
@@ -105,6 +109,7 @@ class ReceiveWorker {
     'scheme': schemeCode,
     'pollMs': pollMs,
     'libPath': libPath,
+    'maxCodes': maxCodes,
   });
 
   void stop() => _send({'cmd': RecvCmd.stop});
@@ -166,6 +171,9 @@ void _recvEntry(SendPort ui) {
   Timer? timer;
   String? appliedLib;
   var framesPushed = 0;
+
+  /// Codes to ingest per captured frame (set by the start command).
+  var maxCodes = 1;
   var lastPreview = DateTime.fromMillisecondsSinceEpoch(0);
   const minPreviewGap = Duration(milliseconds: 66); // ~15 fps preview cap
 
@@ -212,7 +220,9 @@ void _recvEntry(SendPort ui) {
       }
 
       framesPushed++;
-      final result = r.pushGray(frame.width, frame.height, frame.bytes);
+      final result = maxCodes > 1
+          ? r.pushGrayMulti(frame.width, frame.height, frame.bytes, maxCodes)
+          : r.pushGray(frame.width, frame.height, frame.bytes);
 
       if (result == PushResult.complete) {
         // Read the sender-suggested filename BEFORE taking the payload out.
@@ -269,6 +279,7 @@ void _recvEntry(SendPort ui) {
           cap = VqrCapture.open(kind, arg: m['arg'] as String?);
           rx = VqrReceiver(scheme: Scheme.fromCode(m['scheme'] as int));
           framesPushed = 0;
+          maxCodes = (m['maxCodes'] as int?) ?? 1;
           ui.send({
             'ev': RecvEv.started,
             'description': cap!.description,

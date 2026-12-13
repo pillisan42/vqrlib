@@ -129,8 +129,12 @@ class ReceiveWorker {
   }
 
   /// Create a fresh receiver for [scheme] (drops any previous session).
-  void start({required Scheme scheme}) =>
-      _send({'cmd': RecvCmd.start, 'scheme': scheme.code});
+  ///
+  /// [maxCodes] is how many QR codes to ingest from every pushed frame
+  /// (multi-channel senders flash the same loop on 2/4 codes; the decoder
+  /// picks up every readable one — fountain decoding is order-agnostic).
+  void start({required Scheme scheme, int maxCodes = 1}) =>
+      _send({'cmd': RecvCmd.start, 'scheme': scheme.code, 'maxCodes': maxCodes});
 
   /// Hands one camera frame to the worker.
   ///
@@ -149,6 +153,8 @@ class ReceiveWorker {
     required String formatGroup,
     int? rowStride,
     int? pixelStride,
+    /// Codes to ingest from this frame (live-updatable; see [start]).
+    int maxCodes = 1,
   }) =>
       _send({
         'cmd': RecvCmd.push,
@@ -158,6 +164,7 @@ class ReceiveWorker {
         'formatGroup': formatGroup,
         'rowStride': rowStride ?? width,
         'pixelStride': pixelStride ?? 1,
+        'maxCodes': maxCodes,
       });
 
   /// Clear receiver state so it can take a brand-new transfer.
@@ -209,6 +216,9 @@ void _recvEntry(SendPort ui) {
   VqrReceiver? rx;
   var framesPushed = 0;
 
+  /// Codes to ingest per pushed frame (set by the start command).
+  var maxCodes = 1;
+
   /// Tagged onto every decode event so a test (and a log) can prove the
   /// decode ran on the worker isolate and not on the caller's.
   final isolateName = Isolate.current.debugName ?? 'vqr-receive';
@@ -236,6 +246,7 @@ void _recvEntry(SendPort ui) {
           disposeRx();
           rx = VqrReceiver(scheme: Scheme.fromCode((m['scheme'] as int?) ?? 0));
           framesPushed = 0;
+          maxCodes = (m['maxCodes'] as int?) ?? 1;
           ui.send({'ev': RecvEv.started, 'scheme': rx!.scheme.wireName});
           break;
 
@@ -244,6 +255,8 @@ void _recvEntry(SendPort ui) {
           // lazily with the scheme carried by the message.
           final r = rx ??=
               VqrReceiver(scheme: Scheme.fromCode((m['scheme'] as int?) ?? 0));
+          // The UI can change the codes-per-frame count live between pushes.
+          maxCodes = (m['maxCodes'] as int?) ?? maxCodes;
           final w = (m['width'] as int?) ?? 0;
           final h = (m['height'] as int?) ?? 0;
           final rowStride = (m['rowStride'] as int?) ?? w;
@@ -278,7 +291,9 @@ void _recvEntry(SendPort ui) {
           lastPlane = y;
 
           framesPushed++;
-          final result = r.pushGray(w, h, y.bytes);
+          final result = maxCodes > 1
+              ? r.pushGrayMulti(w, h, y.bytes, maxCodes)
+              : r.pushGray(w, h, y.bytes);
           lastVerdict = result.name;
 
           if (result == PushResult.complete) {

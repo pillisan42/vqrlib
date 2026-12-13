@@ -15,16 +15,23 @@ public final class VqrSender implements AutoCloseable {
     private long handle;
 
     public VqrSender(byte[] payload) {
-        this(payload, 0, -1, -1f, true, false, null, -1, -1, -1, -1);
+        this(payload, 0, -1, -1f, true, false, null, -1, -1, -1, -1, -1);
     }
 
     public VqrSender(byte[] payload, int scheme, int chunkLen, float redundancy,
                      boolean compressed, boolean brotli, String filename,
                      int ecLevel, int scale, int quietZone, int fps) {
+        this(payload, scheme, chunkLen, redundancy, compressed, brotli, filename,
+                ecLevel, scale, quietZone, fps, -1);
+    }
+
+    public VqrSender(byte[] payload, int scheme, int chunkLen, float redundancy,
+                     boolean compressed, boolean brotli, String filename,
+                     int ecLevel, int scale, int quietZone, int fps, int qrBackend) {
         org.vqrlib.VqrLib.nativeVersion(); // force native library load
         if (payload == null || payload.length == 0) throw new VqrException("payload is empty");
         this.handle = nativeNew(payload, scheme, chunkLen, redundancy, compressed,
-                brotli, filename, ecLevel, scale, quietZone, fps);
+                brotli, filename, ecLevel, scale, quietZone, fps, qrBackend);
         if (handle == 0) throw new VqrException("native sender creation failed");
     }
 
@@ -73,7 +80,8 @@ public final class VqrSender implements AutoCloseable {
 
     private native long   nativeNew(byte[] data, int scheme, int chunkLen, float redundancy,
                                     boolean compressed, boolean brotli, String filename,
-                                    int ecLevel, int scale, int quietZone, int fps);
+                                    int ecLevel, int scale, int quietZone, int fps,
+                                    int qrBackend);
     private native void   nativeFree(long h);
     private native int    nativeFrameCount(long h);
     private native long   nativePayloadLen(long h);

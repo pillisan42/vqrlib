@@ -48,15 +48,22 @@ try {
         # Locate the NDK and (re)generate the machine-specific cargo config.
         $ndk = $null
         if ($env:ANDROID_NDK_HOME -and (Test-Path $env:ANDROID_NDK_HOME)) { $ndk = $env:ANDROID_NDK_HOME }
+        # Prefer numeric-versioned NDK dirs (newest first): legacy
+        # "android-ndk-rNN" names sort ahead of digits with a plain string
+        # sort, and r23c cannot link fast_qr's cdylib on Windows.
+        function Select-Ndk([string]$path) {
+            $all = Get-ChildItem $path -Directory -ErrorAction SilentlyContinue
+            $pick = $all | Where-Object { $_.Name -match '^\d' } |
+                    Sort-Object Name -Descending | Select-Object -First 1
+            if (-not $pick) { $pick = $all | Sort-Object Name -Descending | Select-Object -First 1 }
+            if ($pick) { $pick.FullName }
+        }
         if (-not $ndk -and $env:ANDROID_HOME) {
-            $ndk = Get-ChildItem "$env:ANDROID_HOME\ndk" -Directory -ErrorAction SilentlyContinue |
-                   Sort-Object Name -Descending | Select-Object -First 1 -ExpandProperty FullName
+            $ndk = Select-Ndk "$env:ANDROID_HOME\ndk"
         }
         if (-not $ndk) {
             # Usual per-user install location, any user on this machine.
-            $found = Get-ChildItem "C:\Users\*\AppData\Local\Android\Sdk\ndk" -Directory -ErrorAction SilentlyContinue |
-                     Sort-Object Name -Descending | Select-Object -First 1 -ExpandProperty FullName
-            if ($found) { $ndk = $found }
+            $ndk = Select-Ndk "C:\Users\*\AppData\Local\Android\Sdk\ndk"
         }
         if (-not $ndk) { throw "Android NDK not found. Set `$env:ANDROID_NDK_HOME (or ANDROID_HOME)." }
         if ($env:OS -eq "Windows_NT") { $hostDir = "windows-x86_64"; $exe = ".cmd" }

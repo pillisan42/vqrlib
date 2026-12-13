@@ -179,6 +179,11 @@ void main() {
 
     for (var i = 0; i < labels.length; i++) {
       final one = sliders.at(i);
+      // The encoder panel scrolls on small viewports (the Mode/Density/
+      // Channels controls added height) — scroll each slider into view
+      // before dragging, or the drag lands outside the viewport.
+      await tester.ensureVisible(one);
+      await tester.pumpAndSettle();
       final before = tester.widget<Slider>(one).value;
       await tester.drag(one, const Offset(60, 0));
       await tester.pumpAndSettle();
@@ -202,7 +207,10 @@ void main() {
         .firstWhere((t) => RegExp(r'^\d+ B$').hasMatch(t.data ?? ''));
 
     final before = chunkLabel().data;
-    await tester.drag(find.byType(Slider).first, const Offset(80, 0));
+    final chunkSlider = find.byType(Slider).first;
+    await tester.ensureVisible(chunkSlider);
+    await tester.pumpAndSettle();
+    await tester.drag(chunkSlider, const Offset(80, 0));
     await tester.pumpAndSettle();
     final after = chunkLabel().data;
 

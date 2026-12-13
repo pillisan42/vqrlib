@@ -14,7 +14,9 @@ use jni::objects::{JByteArray, JClass, JObject, JString};
 use jni::sys::{jboolean, jbyteArray, jfloat, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
-use vqrlib_core::{DecodeConfig, EncodeConfig, ErrorCorrectionLevel, Receiver, Scheme, Sender};
+use vqrlib_core::{
+    DecodeConfig, EncodeConfig, ErrorCorrectionLevel, QrBackend, Receiver, Scheme, Sender,
+};
 
 #[cfg(feature = "capture")]
 use vqrlib_core::FrameSource;
@@ -108,6 +110,7 @@ pub extern "system" fn Java_org_vqrlib_VqrLib_nativeEncodeGif(
     scale: jint,
     quiet_zone: jint,
     fps: jint,
+    qr_backend: jint,
 ) -> jbyteArray {
     let payload = jni_guard!(env, std::ptr::null_mut(), || unsafe { to_vec(&env, data) });
     let cfg = build_config(
@@ -122,6 +125,7 @@ pub extern "system" fn Java_org_vqrlib_VqrLib_nativeEncodeGif(
         scale,
         quiet_zone,
         fps,
+        qr_backend,
     );
     let gif = jni_guard!(env, std::ptr::null_mut(), || -> Result<Vec<u8>, String> {
         Sender::new(payload, cfg)
@@ -198,6 +202,7 @@ pub extern "system" fn Java_org_vqrlib_VqrSender_nativeNew(
     scale: jint,
     quiet_zone: jint,
     fps: jint,
+    qr_backend: jint,
 ) -> jlong {
     let payload = jni_guard!(env, 0, || unsafe { to_vec(&env, data) });
     if payload.is_empty() {
@@ -216,6 +221,7 @@ pub extern "system" fn Java_org_vqrlib_VqrSender_nativeNew(
         scale,
         quiet_zone,
         fps,
+        qr_backend,
     );
     let sender = jni_guard!(env, 0, || -> Result<Sender, String> {
         Sender::new(payload, cfg).map_err(|e| e.to_string())
@@ -380,6 +386,24 @@ pub extern "system" fn Java_org_vqrlib_VqrReceiver_nativePushGray(
     let buf = jni_guard!(env, -1, || unsafe { to_vec(&env, pixels) });
     with_receiver(&mut env, handle, |rx| {
         rx.push_gray(width as u32, height as u32, &buf)
+            .map(|o| o.to_code())
+            .map_err(|e| e.to_string())
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_vqrlib_VqrReceiver_nativePushGrayMulti(
+    mut env: JNIEnv,
+    _this: JObject,
+    handle: jlong,
+    width: jint,
+    height: jint,
+    pixels: JByteArray,
+    max_codes: jint,
+) -> jint {
+    let buf = jni_guard!(env, -1, || unsafe { to_vec(&env, pixels) });
+    with_receiver(&mut env, handle, |rx| {
+        rx.push_gray_multi(width as u32, height as u32, &buf, max_codes as usize)
             .map(|o| o.to_code())
             .map_err(|e| e.to_string())
     })
@@ -670,6 +694,7 @@ fn build_config(
     scale: jint,
     quiet_zone: jint,
     fps: jint,
+    qr_backend: jint,
 ) -> EncodeConfig {
     let d = EncodeConfig::default();
     let filename_str: Option<String> = if filename.is_null() {
@@ -692,10 +717,11 @@ fn build_config(
         scale: if scale > 0 { scale as u32 } else { d.scale },
         quiet_zone: if quiet_zone >= 0 { quiet_zone as u32 } else { d.quiet_zone },
         fps: if fps > 0 { fps as u32 } else { d.fps },
-        // The JNI signature does not carry a backend yet; Java callers get the
-        // library default (robust). The fast_qr backend is exposed via the C
-        // ABI (Dart/Flutter) and the Rust API.
-        qr_backend: d.qr_backend,
+        qr_backend: if qr_backend < 0 {
+            d.qr_backend
+        } else {
+            QrBackend::from_code(qr_backend)
+        },
     }
 }
 

@@ -57,6 +57,9 @@ class _SendPageState extends State<SendPage> {
   static const List<String> _fastDensityLabels = ['Tiny', 'Medium', 'High'];
   int _fastDensity = 2; // High (current behaviour)
 
+  /// Fast-mode animation rate (the display timer and EncodeConfig.fps).
+  int _fastFps = 60;
+
   /// Number of phase-shifted QR channels displayed at once (1, 2 or 4).
   int _channels = 1;
 
@@ -174,7 +177,7 @@ class _SendPageState extends State<SendPage> {
         'chunkLen': _fastMode
             ? _fastDensityChunks[_fastDensity]
             : 80,
-        'fps': 12,
+        'fps': _fastMode ? _fastFps : 12,
         'fast': _fastMode,
       },
     );
@@ -275,9 +278,9 @@ class _SendPageState extends State<SendPage> {
 
   void _startAnimation() {
     _stopAnimation();
-    // Fast mode animates at 60 fps (EncodeConfig.fps = 60); robust mode
+    // Fast mode animates at the selected rate (15/30/60); robust mode
     // keeps the ~12 fps default.
-    final intervalMs = _fastMode ? 16 : 83;
+    final intervalMs = (1000 ~/ (_fastMode ? _fastFps : 12)).clamp(8, 200);
     _timer = Timer.periodic(Duration(milliseconds: intervalMs), (_) {
       if (!mounted || _frameCount == 0) return;
       setState(() {
@@ -368,23 +371,43 @@ class _SendPageState extends State<SendPage> {
     );
   }
 
-  /// 2 or 4 phase-shifted channels side by side.
+  /// 2 or 4 phase-shifted channels side by side, in fixed square cells
+  /// exactly [_channelGap] apart (the old Expanded + BoxFit.contain layout
+  /// stretched the images across the stage and centred them, leaving large
+  /// dead gaps between columns).
+  static const double _channelGap = 10;
+
   Widget _channelGrid() {
-    Row channelRow(int a, int b) => Row(
-          children: [
-            Expanded(child: _qrFor(a)),
-            const SizedBox(width: 8),
-            Expanded(child: _qrFor(b)),
-          ],
+    Widget sizedQr(int c, double size) => SizedBox(
+          width: size,
+          height: size,
+          child: _qrFor(c),
         );
-    if (_channels == 2) return channelRow(0, 1);
-    return Column(
-      children: [
-        Expanded(child: channelRow(0, 1)),
-        const SizedBox(height: 8),
-        Expanded(child: channelRow(2, 3)),
-      ],
-    );
+    // 2 channels → one row of 2; 4 channels → a 2×2 grid.
+    const cols = 2;
+    final rows = (_channels / cols).ceil();
+    return LayoutBuilder(builder: (context, c) {
+      final cell = max(0.0, min(
+        (c.maxWidth - _channelGap * (cols - 1)) / cols,
+        (c.maxHeight - _channelGap * (rows - 1)) / rows,
+      ));
+      final rowWidgets = <Widget>[];
+      for (var r = 0; r < rows; r++) {
+        rowWidgets.add(Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (var k = 0; k < cols; k++) ...[
+              if (k > 0) const SizedBox(width: _channelGap),
+              sizedQr(r * cols + k, cell),
+            ],
+          ],
+        ));
+        if (r < rows - 1) rowWidgets.add(const SizedBox(height: _channelGap));
+      }
+      return Center(
+        child: Column(mainAxisSize: MainAxisSize.min, children: rowWidgets),
+      );
+    });
   }
 
   void _setStatus(String s) {
@@ -486,6 +509,28 @@ class _SendPageState extends State<SendPage> {
                       : (s) {
                           _stopAnimation();
                           setState(() => _fastDensity = s.first);
+                          if (_payload != null) {
+                            // Re-encode immediately so the preview matches.
+                            _start();
+                          }
+                        },
+                ),
+                const SizedBox(width: 12),
+                const Text('FPS:'),
+                const SizedBox(width: 8),
+                SegmentedButton<int>(
+                  segments: const [
+                    ButtonSegment(value: 15, label: Text('15')),
+                    ButtonSegment(value: 30, label: Text('30')),
+                    ButtonSegment(value: 60, label: Text('60')),
+                  ],
+                  selected: {_fastFps},
+                  showSelectedIcon: false,
+                  onSelectionChanged: _preparing
+                      ? null
+                      : (s) {
+                          _stopAnimation();
+                          setState(() => _fastFps = s.first);
                           if (_payload != null) {
                             // Re-encode immediately so the preview matches.
                             _start();
@@ -639,7 +684,7 @@ void _encodeWorker(Map<Object?, Object?> args) {
         // Fast: fast_qr encoder, 60 fps, chunk size chosen by the density
         // selector. Robust: conservative small chunks.
         chunkLen: args['chunkLen'] as int,
-        fps: fast ? 60 : args['fps'] as int,
+        fps: args['fps'] as int,
         brotli: args['brotli'] as bool,
         filename: args['filename'] as String?,
         qrBackend: fast ? QrBackend.fast : null,

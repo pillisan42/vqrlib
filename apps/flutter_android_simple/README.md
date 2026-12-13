@@ -18,7 +18,8 @@ Both pages have a **Robust / Fast** segmented control:
   (`chunk_len` 80 send / ~720p scan), `qrcode`-crate encoding, ~12 fps
   animation, ~12 decodes/s. Works on the worst cameras and smallest screens.
 - **Fast** — maximum throughput: the `fast_qr` encoder (~12-16x faster to
-  encode), a 60 fps animation, and on the receiver a 1080p camera with every
+  encode), a 15/30/60 fps animation selector, and on the receiver a 1080p
+  camera with every
   frame decoded and up to 4 codes ingested per frame. A **density** selector
   picks the QR size:
   - **Tiny** — ~150 B per code (v8): small, scannable from a distance or on

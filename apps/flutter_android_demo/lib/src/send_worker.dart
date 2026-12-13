@@ -118,6 +118,7 @@ class SendWorker {
         'scale': config.scale ?? 0,
         'quietZone': config.quietZone ?? -1,
         'fps': config.fps ?? 12,
+        'qrBackend': config.qrBackend?.code ?? 0,
       });
 
   /// Stop the session and free the native sender.
@@ -162,6 +163,7 @@ EncodeConfig _cfgFrom(Map<String, Object?> m) => EncodeConfig(
       scale: (m['scale'] as int?) ?? 0,
       quietZone: (m['quietZone'] as int?) ?? -1,
       fps: (m['fps'] as int?) ?? 12,
+      qrBackend: QrBackend.fromCode((m['qrBackend'] as int?) ?? 0),
     );
 
 /// PNG frames handed back per message. Keeps each isolate message ~100 KB

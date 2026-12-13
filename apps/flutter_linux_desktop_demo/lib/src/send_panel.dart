@@ -4,6 +4,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
@@ -44,6 +45,26 @@ class _SendPanelState extends State<SendPanel> {
   double _fps = 12;
   double _scale = 6;
 
+  /// Fast mode: `fast_qr` encoder (~12-16x faster), 60 fps, density-selected
+  /// QR size. Robust mode keeps the manual sliders below.
+  bool _fastMode = false;
+
+  /// Fast-mode QR density: payload bytes per frame (QR version follows).
+  /// Tiny = small, easy-to-scan codes; High = the biggest QR the spec allows
+  /// (v40/EC-L, ~2.9 KB per frame — the most data in one code).
+  static const List<int> _fastDensityChunks = [150, 800, 2930];
+  static const List<String> _fastDensityLabels = ['Tiny', 'Medium', 'High'];
+  int _fastDensity = 2; // High
+
+  /// Fast-mode animation rate (EncodeConfig.fps and the worker timer).
+  int _fastFps = 60;
+
+  /// Number of phase-shifted QR channels played at once (1, 2 or 4).
+  int _channels = 1;
+
+  /// Effective fps: fast mode uses the 15/30/60 selector.
+  int get _effFps => _fastMode ? _fastFps : _fps.round();
+
   bool _running = false;
   bool _busy = false;
   int _frameIndex = 0;
@@ -59,12 +80,15 @@ class _SendPanelState extends State<SendPanel> {
 
   EncodeConfig get _config => EncodeConfig(
     scheme: _scheme,
-    chunkLen: _chunkLen.round(),
+    // Fast mode: density-selected chunk, EC-L (most data per frame), 60 fps,
+    // fast_qr backend. Robust mode: the manual sliders.
+    chunkLen: _fastMode ? _fastDensityChunks[_fastDensity] : _chunkLen.round(),
     redundancy: _redundancy,
-    ecLevel: _ec,
+    ecLevel: _fastMode ? EcLevel.low : _ec,
     scale: _scale.round(),
     quietZone: 4,
-    fps: _fps.round(),
+    fps: _fastMode ? _fastFps : _fps.round(),
+    qrBackend: _fastMode ? QrBackend.fast : null,
   );
 
   @override
@@ -103,12 +127,13 @@ class _SendPanelState extends State<SendPanel> {
             '[vqr] send: frame ${(e['index']! as int) + 1}/$_frameCount',
           );
           _frameIndex = e['index']! as int;
-          _frame = Uint8List.fromList(e['png']! as Uint8List);
+          // One PNG per channel (phase-shifted); channels == 1 → single PNG.
+          _framePngs = (e['pngs'] as List).cast<Uint8List>();
           break;
         case SendEv.stopped:
           _running = false;
           _busy = false;
-          _frame = null;
+          _framePngs = const [];
           _frameIndex = 0;
           break;
         case SendEv.gif:
@@ -128,7 +153,8 @@ class _SendPanelState extends State<SendPanel> {
     }
   }
 
-  Uint8List? _frame;
+  /// One PNG per channel, refreshed every tick (see the send worker).
+  List<Uint8List> _framePngs = const [];
   Uint8List? _gif;
 
   Future<void> _start() async {
@@ -145,7 +171,12 @@ class _SendPanelState extends State<SendPanel> {
       _lastGifPath = null;
     });
     await _worker.ensureStarted();
-    _worker.start(payload: payload, config: _config, libPath: widget.libPath);
+    _worker.start(
+      payload: payload,
+      config: _config,
+      libPath: widget.libPath,
+      channels: _channels,
+    );
   }
 
   void _stop() {
@@ -317,13 +348,107 @@ class _SendPanelState extends State<SendPanel> {
                       ),
                     ),
                   ),
+                  _labelled(
+                    'Mode',
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: SegmentedButton<bool>(
+                        segments: const [
+                          ButtonSegment(value: false, label: Text('Robust')),
+                          ButtonSegment(value: true, label: Text('Fast')),
+                        ],
+                        selected: {_fastMode},
+                        showSelectedIcon: false,
+                        onSelectionChanged: _running
+                            ? null
+                            : (s) => setState(() => _fastMode = s.first),
+                      ),
+                    ),
+                  ),
+                  if (_fastMode) ...[
+                    _labelled(
+                      'Density',
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: SegmentedButton<int>(
+                          segments: [
+                            for (var i = 0;
+                                i < _fastDensityLabels.length;
+                                i++)
+                              ButtonSegment(
+                                  value: i, label: Text(_fastDensityLabels[i])),
+                          ],
+                          selected: {_fastDensity},
+                          showSelectedIcon: false,
+                          onSelectionChanged: _running
+                              ? null
+                              : (s) =>
+                                  setState(() => _fastDensity = s.first),
+                        ),
+                      ),
+                    ),
+                    _labelled(
+                      'FPS',
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: SegmentedButton<int>(
+                          segments: const [
+                            ButtonSegment(value: 15, label: Text('15')),
+                            ButtonSegment(value: 30, label: Text('30')),
+                            ButtonSegment(value: 60, label: Text('60')),
+                          ],
+                          selected: {_fastFps},
+                          showSelectedIcon: false,
+                          onSelectionChanged: _running
+                              ? null
+                              : (s) => setState(() => _fastFps = s.first),
+                        ),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Text(
+                        [
+                          'Tiny: ~150 B/code (v8) — scans from afar',
+                          'Medium: ~800 B/code (v20) — balanced',
+                          'High: ~2.9 KB/code (v40) — most data per code, '
+                              'needs a sharp camera',
+                        ][_fastDensity],
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                  ],
+                  _labelled(
+                    'QR channels',
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: SegmentedButton<int>(
+                        segments: const [
+                          ButtonSegment(value: 1, label: Text('1')),
+                          ButtonSegment(value: 2, label: Text('2')),
+                          ButtonSegment(value: 4, label: Text('4')),
+                        ],
+                        selected: {_channels},
+                        showSelectedIcon: false,
+                        onSelectionChanged: _running
+                            ? null
+                            : (s) => setState(() => _channels = s.first),
+                      ),
+                    ),
+                  ),
                   _slider(
                     'Chunk length',
                     _chunkLen,
                     16,
                     256,
-                    (v) => setState(() => _chunkLen = v),
-                    '${_chunkLen.round()} B',
+                    _fastMode ? null : (v) => setState(() => _chunkLen = v),
+                    _fastMode
+                        ? 'density selector above'
+                        : '${_chunkLen.round()} B',
                   ),
                   _slider(
                     'Redundancy',
@@ -356,8 +481,10 @@ class _SendPanelState extends State<SendPanel> {
                     _fps,
                     2,
                     30,
-                    (v) => setState(() => _fps = v),
-                    '${_fps.round()} fps',
+                    _fastMode ? null : (v) => setState(() => _fps = v),
+                    _fastMode
+                        ? '$_fastFps fps (fast mode)'
+                        : '${_fps.round()} fps',
                   ),
                   _slider(
                     'Image scale',
@@ -432,15 +559,10 @@ class _SendPanelState extends State<SendPanel> {
                 children: [
                   Expanded(
                     child: Center(
-                      child: _running && _frame != null
+                      child: _running && _framePngs.isNotEmpty
                           ? Padding(
                               padding: const EdgeInsets.all(16),
-                              child: Image.memory(
-                                _frame!,
-                                fit: BoxFit.contain,
-                                filterQuality: FilterQuality.none,
-                                gaplessPlayback: true,
-                              ),
+                              child: _channelGrid(),
                             )
                           : _placeholder(),
                     ),
@@ -453,6 +575,61 @@ class _SendPanelState extends State<SendPanel> {
         ),
       ],
     );
+  }
+
+  /// 1, 2 or 4 phase-shifted channels side by side (channel k is phase-
+  /// shifted by k·frameCount/_channels frames — see the send worker).
+  /// 1, 2 or 4 phase-shifted channels side by side (channel k is phase-
+  /// shifted by k·frameCount/_channels frames — see the send worker).
+  ///
+  /// Each QR gets a fixed square cell sized to the largest grid that fits the
+  /// stage; cells sit exactly [_channelGap] apart. (The old Expanded +
+  /// BoxFit.contain layout stretched images across the whole stage and
+  /// centred them, leaving hundreds of px of dead space between columns.)
+  static const double _channelGap = 10;
+
+  Widget _channelGrid() {
+    Widget qr(int k, double size) => SizedBox(
+          width: size,
+          height: size,
+          child: Image.memory(
+            _framePngs[k % _framePngs.length],
+            fit: BoxFit.contain,
+            filterQuality: FilterQuality.none,
+            gaplessPlayback: true,
+          ),
+        );
+    if (_channels == 1 || _framePngs.length <= 1) {
+      return LayoutBuilder(builder: (context, c) {
+        final s = math.min(c.maxWidth, c.maxHeight);
+        return Center(child: qr(0, s));
+      });
+    }
+    // 2 channels → one row of 2; 4 channels → a 2×2 grid.
+    const cols = 2;
+    final rows = (_channels / cols).ceil();
+    return LayoutBuilder(builder: (context, c) {
+      final cell = math.max(0.0, math.min(
+        (c.maxWidth - _channelGap * (cols - 1)) / cols,
+        (c.maxHeight - _channelGap * (rows - 1)) / rows,
+      ));
+      final rowWidgets = <Widget>[];
+      for (var r = 0; r < rows; r++) {
+        rowWidgets.add(Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (var k = 0; k < cols; k++) ...[
+              if (k > 0) const SizedBox(width: _channelGap),
+              qr(r * cols + k, cell),
+            ],
+          ],
+        ));
+        if (r < rows - 1) rowWidgets.add(const SizedBox(height: _channelGap));
+      }
+      return Center(
+        child: Column(mainAxisSize: MainAxisSize.min, children: rowWidgets),
+      );
+    });
   }
 
   Widget _placeholder() => Column(
@@ -491,7 +668,8 @@ class _SendPanelState extends State<SendPanel> {
             _kv('payload', '$_payloadBytes B'),
             _kv('wire', '$_wireBytes B'),
             _kv('scheme', _scheme.wireName),
-            _kv('fps', '${_fps.round()}'),
+            _kv('fps', '$_effFps'),
+            if (_channels > 1) _kv('channels', '$_channels'),
           ],
         ),
       ),
@@ -529,7 +707,7 @@ class _SendPanelState extends State<SendPanel> {
     double value,
     double min,
     double max,
-    ValueChanged<double> onChanged,
+    ValueChanged<double>? onChanged,
     String suffix,
   ) {
     return Padding(
